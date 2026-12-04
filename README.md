@@ -50,7 +50,8 @@ choose it in **System Settings → Default Applications**.
 - **Smooth, sharp zoom:** zooms around the mouse pointer, with bicubic enlargement, smooth
   reduction, square pixels for pixel art and SVGs that stay sharp at any size.
 - **A window that fits:** opens centred and sized to the image, then grows and shrinks with your
-  zoom (Shift+wheel zooms just the image).
+  zoom (Shift+wheel zooms just the image). For comics, **Fit to screen** (S) makes every page as
+  large as the screen allows, enlarging small pages to the full height or width.
 - **Part of the desktop:** see-through window with the blurred desktop behind it, and a right-click
   menu in your KDE colours and font that can reach beyond the window.
 - **Browsing:** next and previous in natural order (`img2` before `img10`), sort orders, looping,
@@ -85,6 +86,7 @@ Every key can be changed on the **Keys** page (F1): click a key to change it, ×
 | Right / Left | Next / previous image |
 | Mouse wheel, + / - | Zoom (Shift+wheel: the window keeps its size) |
 | Space / Enter | Fit or 100% / fit to window |
+| S | Fit to screen on / off: every image as large as the screen allows (until Lumaris closes) |
 | 1 to 9 | Slideshow, 1 to 9 seconds per image |
 | R, H, V | Rotate, flip horizontally, flip vertically |
 | Ctrl+C / Ctrl+Shift+C | Copy the image / its file path |

@@ -125,6 +125,8 @@ struct App {
     /// the zoom shown briefly while zooming
     toast: toast::Toast,
     toast_zoom: f64,
+    /// Fit to screen (until Lumaris closes): every image as large as the screen allows
+    fit_screen: bool,
     /// window size the panels were last laid out for
     overlay_size: (u32, u32),
     info: Option<info::InfoBox>,
@@ -875,6 +877,7 @@ fn main() {
         popups: None,
         toast: toast::Toast::new(),
         toast_zoom: 0.0,
+        fit_screen: false,
         overlay_size: (0, 0),
         info: None,
         info_zoom: 0.0,

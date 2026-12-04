@@ -158,6 +158,7 @@ impl App {
         let km = keys::current();
         let zoom = vec![
             Item::new("Fit to window", &km.shortcut(keys::Command::Fit), Action::Fit),
+            Item::check("Fit to screen", &km.shortcut(keys::Command::FitScreen), Action::FitScreen, self.fit_screen),
             Item::new("Original size (100%)", &km.shortcut(keys::Command::ActualSize), Action::ActualSize),
             Item::new("Zoom in", &km.shortcut(keys::Command::ZoomIn), Action::ZoomIn),
             Item::new("Zoom out", &km.shortcut(keys::Command::ZoomOut), Action::ZoomOut),

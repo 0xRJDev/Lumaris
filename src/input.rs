@@ -42,6 +42,7 @@ impl App {
                 }
             }
             Fit => self.fit(event_loop),
+            FitScreen => self.toggle_fit_screen(event_loop),
             ActualSize => {
                 self.view.zoom_to(1.0);
                 self.redraw();
@@ -108,6 +109,7 @@ impl App {
                 self.change_settings(s);
             }
             Action::Fit => self.fit(event_loop),
+            Action::FitScreen => self.toggle_fit_screen(event_loop),
             Action::ActualSize => {
                 self.view.zoom_to(1.0);
                 self.redraw();

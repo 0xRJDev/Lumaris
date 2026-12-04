@@ -16,6 +16,7 @@ pub enum Action {
     Slideshow(u64),
     ToggleLoop,
     Fit,
+    FitScreen,
     ActualSize,
     ZoomIn,
     ZoomOut,

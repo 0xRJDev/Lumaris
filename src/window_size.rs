@@ -6,6 +6,10 @@ impl App {
     /// smallest opening size.
     pub(crate) fn open_zoom(&self, w: u32, h: u32, screen: PhysicalSize<u32>) -> f64 {
         let (iw, ih) = (w.max(1) as f64, h.max(1) as f64);
+        if self.fit_screen {
+            let (mw, mh) = self.max_client_size_now(); // the whole usable screen, enlarged or not
+            return (mw.floor() / iw).min(mh.floor() / ih);
+        }
         let s = settings::current();
         let percent = s.number("MaxWindowSize");
         let mut aw = screen.width as f64 * percent / 100.0;
@@ -57,7 +61,8 @@ impl App {
     pub(crate) fn fit(&mut self, event_loop: &ActiveEventLoop) {
         let (iw, ih) = self.view.image_size();
         let open = self.open_zoom(iw as u32, ih as u32, self.screen_size(event_loop));
-        self.view.set_min_fit_zoom(open.max(1.0)); // small images: enlarged at least to the opening size
+        // small images: enlarged at least to the opening size (fit to screen: to fill the window)
+        self.view.set_min_fit_zoom(if self.fit_screen { f64::INFINITY } else { open.max(1.0) });
         if self.windowed().is_some() {
             let size = self.window_size_for(iw as u32, ih as u32, self.screen_size(event_loop));
             self.apply_window_size(size);
@@ -66,6 +71,12 @@ impl App {
         self.followed_zoom = self.view.zoom;
         self.zoom_in_place = false;
         self.redraw();
+    }
+
+    pub(crate) fn toggle_fit_screen(&mut self, event_loop: &ActiveEventLoop) {
+        self.fit_screen = !self.fit_screen;
+        self.fit(event_loop);
+        self.message(format!("Fit to screen {}", if self.fit_screen { "on" } else { "off" }));
     }
 
     /// While zooming the window grows and shrinks with the image, up to the screen size.
