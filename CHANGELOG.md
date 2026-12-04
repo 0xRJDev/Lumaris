@@ -1,12 +1,22 @@
 # Changelog
 
-## Unreleased
+## 1.0.0 (2026-12-04)
 
-- New: **Fit to screen** (S, or the right-click menu): until Lumaris closes, every image opens as
+The first stable release: weeks of daily use without problems.
+
+### New
+
+- **Fit to screen** (S, or the right-click menu): until Lumaris closes, every image opens as
   large as the screen allows, small ones enlarged, fitted by height or width, whichever comes first
-- Fixed: SVG text without an installed font (Times New Roman, or a generic family like serif) was
+
+### Fixed
+
+- SVG text without an installed font (Times New Roman, or a generic family like serif) was
   not drawn; it now uses the system's serif, sans-serif and monospace fonts
-- Updated wgpu 30, resvg 0.50, zip 9 and libheif-rs 3
+
+### Updated
+
+- wgpu 30, resvg 0.50, zip 9 and libheif-rs 3
 
 ## 0.2.0 (2026-11-23)
 
