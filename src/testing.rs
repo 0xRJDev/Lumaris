@@ -24,8 +24,10 @@ impl App {
                     c => Key::Character(c.into()),
                 };
                 let code = match *name {
+                    "0" => Some(KeyCode::Digit0),
                     "1" => Some(KeyCode::Digit1),
                     "2" => Some(KeyCode::Digit2),
+                    "3" => Some(KeyCode::Digit3),
                     _ => None,
                 };
                 self.key(event_loop, key, code);
@@ -93,7 +95,7 @@ impl App {
                 let s = self.window.as_ref().map(|w| w.inner_size()).unwrap_or_default();
                 let r = self.view.image_rect();
                 println!(
-                    "INFO orient={} files={} menu={} index={} tex={:?} anim={:?} slideshow={:?} zoom={:.4} window={}x{} image_rect={:.1},{:.1},{:.1},{:.1} frame={:?}",
+                    "INFO orient={} files={} menu={} index={} tex={:?} anim={:?} slideshow={:?} zoom={:.4} window={}x{} image_rect={:.1},{:.1},{:.1},{:.1} frame={:?} toast={:?}",
                     self.orient,
                     self.files.files.len(),
                     self.menu.is_some(),
@@ -108,7 +110,8 @@ impl App {
                     r[1],
                     r[2],
                     r[3],
-                    self.kwin.as_ref().and_then(|k| k.frame())
+                    self.kwin.as_ref().and_then(|k| k.frame()),
+                    self.toast.deadline().map(|t| t.saturating_duration_since(Instant::now()).as_millis())
                 );
             }
             ["quit"] => event_loop.exit(),

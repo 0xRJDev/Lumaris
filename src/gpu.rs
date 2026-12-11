@@ -103,12 +103,21 @@ struct ImageTexture {
     vector: bool,
 }
 
+/// The previous image during a transition: texture, rectangle, zoom, orientation, and the window
+/// size it was drawn in
+type Previous = (ImageTexture, [f32; 4], f64, u32, (f32, f32));
+
 pub struct Renderer {
     gpu: Gpu,
     window: Arc<Window>,
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
     pipeline: wgpu::RenderPipeline,
+    /// adds both images of a transition up in the `mix` layer
+    mix_pipeline: wgpu::RenderPipeline,
+    /// layer of a transition that blends both images (window size): texture, bind group, size
+    mix: Option<(wgpu::Texture, wgpu::BindGroup, (u32, u32))>,
+    mix_uniforms: wgpu::Buffer,
     mip_pipeline: wgpu::RenderPipeline,
     premultiply_pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
@@ -118,7 +127,8 @@ pub struct Renderer {
     nearest: wgpu::Sampler,
     image: Option<ImageTexture>,
     /// the previous image while fading to the new one: texture, position, zoom, orientation
-    previous: Option<(ImageTexture, [f32; 4], f64, u32)>,
+    /// (and the window size it was drawn in)
+    previous: Option<Previous>,
     previous_uniforms: wgpu::Buffer,
     last_draw: ([f32; 4], f64, u32),
     overlays: Vec<Overlay>,
@@ -200,16 +210,32 @@ impl Renderer {
         let mip_layout = device
             .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("mip"), entries: &[tex_entry(0), sampler_entry(1)] });
 
-        let pipeline = make_pipeline(device, &layout, wgpu::include_wgsl!("shader.wgsl"), "vs_main", "fs_main", format, true);
-        let mip_pipeline = make_pipeline(
+        let pipeline = make_pipeline(
             device,
-            &mip_layout,
-            wgpu::include_wgsl!("mip.wgsl"),
-            "vs_full",
-            "fs_mip",
-            wgpu::TextureFormat::Rgba8Unorm,
-            false,
+            &layout,
+            wgpu::include_wgsl!("shader.wgsl"),
+            "vs_main",
+            "fs_main",
+            format,
+            Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
         );
+        // transitions: both images added up in a layer of their own (weights add up to 1)
+        let add = wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::One,
+            dst_factor: wgpu::BlendFactor::One,
+            operation: wgpu::BlendOperation::Add,
+        };
+        let mix_pipeline = make_pipeline(
+            device,
+            &layout,
+            wgpu::include_wgsl!("shader.wgsl"),
+            "vs_main",
+            "fs_main",
+            format,
+            Some(wgpu::BlendState { color: add, alpha: add }),
+        );
+        let mip_pipeline =
+            make_pipeline(device, &mip_layout, wgpu::include_wgsl!("mip.wgsl"), "vs_full", "fs_mip", wgpu::TextureFormat::Rgba8Unorm, None);
 
         let premultiply_pipeline = make_pipeline(
             device,
@@ -218,7 +244,7 @@ impl Renderer {
             "vs_full",
             "fs_premultiply",
             wgpu::TextureFormat::Rgba8Unorm,
-            false,
+            None,
         );
 
         let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
@@ -247,6 +273,12 @@ impl Renderer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let mix_uniforms = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("mix uniforms"),
+            size: std::mem::size_of::<Uniforms>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let linear = sampler(wgpu::FilterMode::Linear);
         let nearest = sampler(wgpu::FilterMode::Nearest);
 
@@ -256,6 +288,9 @@ impl Renderer {
             surface,
             config,
             pipeline,
+            mix_pipeline,
+            mix: None,
+            mix_uniforms,
             mip_pipeline,
             premultiply_pipeline,
             layout,
@@ -311,8 +346,8 @@ impl Renderer {
         self.upload(img.pixel_width, img.pixel_height, &img.rgba, (img.width, img.height), img.vector.is_some());
     }
 
-    /// Like set_image, but keeps the current image for a fade (render with `fade`).
-    pub fn set_image_fading(&mut self, img: &Decoded) {
+    /// Like set_image, but keeps the current image for a transition (render with `transition`).
+    pub fn set_image_keeping_previous(&mut self, img: &Decoded) {
         if let Some(old) = self.image.take() {
             let bind_group = self.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("previous"),
@@ -325,13 +360,15 @@ impl Renderer {
                 ],
             });
             let (rect, zoom, orient) = self.last_draw;
-            self.previous = Some((ImageTexture { bind_group, ..old }, rect, zoom, orient));
+            let window = (self.config.width as f32, self.config.height as f32);
+            self.previous = Some((ImageTexture { bind_group, ..old }, rect, zoom, orient, window));
         }
         self.set_image(img);
     }
 
-    pub fn end_fade(&mut self) {
+    pub fn end_transition(&mut self) {
         self.previous = None;
+        self.mix = None;
     }
 
     /// Next frame of an animation (same size as the current image).
@@ -538,8 +575,9 @@ impl Renderer {
     }
 
     /// Draws one frame. `rect`: image rectangle in window pixels, `zoom`: display zoom.
-    /// `fade`: progress of a fade from the previous image (0..1), None: no fade
-    pub fn render(&mut self, rect: [f32; 4], zoom: f64, orient: u32, fade: Option<f32>) {
+    /// `transition`: how the previous and the new image are drawn during a slideshow
+    /// transition, None: no transition (the new image only)
+    pub fn render(&mut self, rect: [f32; 4], zoom: f64, orient: u32, transition: Option<crate::transition::Frame>) {
         self.last_draw = (rect, zoom, orient);
         let frame = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(f) | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
@@ -552,6 +590,25 @@ impl Renderer {
         };
         let target = frame.texture.create_view(&Default::default());
         let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
+        let window = (self.config.width as f32, self.config.height as f32);
+        let t = transition.filter(|_| self.previous.is_some());
+        // fade and zoom: both images are blended in a layer of their own first, so transparent
+        // parts of the new image don't show the old one at full strength
+        let mixed = t.is_some_and(|t| t.mix);
+        if mixed {
+            let view = self.mix_layer().create_view(&Default::default());
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("mix"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    resolve_target: None,
+                    depth_slice: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+                })],
+                ..Default::default()
+            });
+            self.draw_images(&mut pass, &self.mix_pipeline, rect, zoom, orient, t, window);
+        }
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: None,
@@ -563,19 +620,25 @@ impl Renderer {
                 })],
                 ..Default::default()
             });
-            if let (Some((prev, prect, pzoom, porient)), Some(_)) = (&self.previous, fade) {
-                let u = self.uniforms_for(prev, *prect, *pzoom, *porient, 1.0);
-                self.gpu.queue.write_buffer(&self.previous_uniforms, 0, bytemuck::bytes_of(&u));
+            if let (true, Some((_, bind_group, size))) = (mixed, &self.mix) {
+                let u = Uniforms {
+                    rect: [0.0, 0.0, size.0 as f32, size.1 as f32],
+                    viewport: [window.0, window.1],
+                    tex_size: [size.0 as f32, size.1 as f32],
+                    zoom: 1.0,
+                    mode: 4,
+                    lod: 0.0,
+                    checker: 0.0,
+                    orient: 0,
+                    alpha: 1.0,
+                    pad: [0.0; 2],
+                };
+                self.gpu.queue.write_buffer(&self.mix_uniforms, 0, bytemuck::bytes_of(&u));
                 pass.set_pipeline(&self.pipeline);
-                pass.set_bind_group(0, &prev.bind_group, &[]);
+                pass.set_bind_group(0, bind_group, &[]);
                 pass.draw(0..6, 0..1);
-            }
-            if let Some(img) = &self.image {
-                let u = self.uniforms_for(img, rect, zoom, orient, fade.unwrap_or(1.0));
-                self.gpu.queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&u));
-                pass.set_pipeline(&self.pipeline);
-                pass.set_bind_group(0, &img.bind_group, &[]);
-                pass.draw(0..6, 0..1);
+            } else {
+                self.draw_images(&mut pass, &self.pipeline, rect, zoom, orient, t, window);
             }
             for o in &self.overlays {
                 let u = Uniforms {
@@ -603,6 +666,91 @@ impl Renderer {
 }
 
 impl Renderer {
+    /// The previous image (during a transition), then the current one
+    #[allow(clippy::too_many_arguments)]
+    fn draw_images(
+        &self,
+        pass: &mut wgpu::RenderPass,
+        pipeline: &wgpu::RenderPipeline,
+        rect: [f32; 4],
+        zoom: f64,
+        orient: u32,
+        transition: Option<crate::transition::Frame>,
+        window: (f32, f32),
+    ) {
+        let t = transition.unwrap_or(crate::transition::Frame::NONE);
+        if let (Some((prev, prect, pzoom, porient, pwindow)), Some(_)) = (&self.previous, transition)
+            && t.previous.alpha > 0.0
+            && self.clip(pass, t.previous_clip)
+        {
+            // the window may have changed size for the new image (around its centre): the old
+            // image stays where it was on the screen
+            let (dx, dy) = (((window.0 - pwindow.0) / 2.0).round(), ((window.1 - pwindow.1) / 2.0).round());
+            let r = t.previous.apply([prect[0] + dx, prect[1] + dy, prect[2] + dx, prect[3] + dy], window);
+            let u = self.uniforms_for(prev, r, pzoom * t.previous.scale as f64, *porient, t.previous.alpha);
+            self.gpu.queue.write_buffer(&self.previous_uniforms, 0, bytemuck::bytes_of(&u));
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, &prev.bind_group, &[]);
+            pass.draw(0..6, 0..1);
+        }
+        if let Some(img) = &self.image
+            && t.current.alpha > 0.0
+            && self.clip(pass, t.clip)
+        {
+            let r = t.current.apply(rect, window);
+            let u = self.uniforms_for(img, r, zoom * t.current.scale as f64, orient, t.current.alpha);
+            self.gpu.queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&u));
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, &img.bind_group, &[]);
+            pass.draw(0..6, 0..1);
+        }
+        pass.set_scissor_rect(0, 0, self.config.width, self.config.height);
+    }
+
+    /// Limits drawing to `clip` (x, y, w, h), or the whole window. false: nothing to draw.
+    fn clip(&self, pass: &mut wgpu::RenderPass, clip: Option<[u32; 4]>) -> bool {
+        let (ww, wh) = (self.config.width, self.config.height);
+        let [x, y, w, h] = clip.unwrap_or([0, 0, ww, wh]);
+        let (x, y) = (x.min(ww), y.min(wh));
+        let (w, h) = (w.min(ww - x), h.min(wh - y));
+        if w == 0 || h == 0 {
+            return false;
+        }
+        pass.set_scissor_rect(x, y, w, h);
+        true
+    }
+
+    /// The transition layer, made (again) at the window size
+    fn mix_layer(&mut self) -> &wgpu::Texture {
+        let size = (self.config.width, self.config.height);
+        if self.mix.as_ref().is_none_or(|m| m.2 != size) {
+            let device = &self.gpu.device;
+            let texture = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("mix"),
+                size: wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: self.config.format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            });
+            let view = texture.create_view(&Default::default());
+            let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("mix"),
+                layout: &self.layout,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: self.mix_uniforms.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&view) },
+                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.linear) },
+                    wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&self.nearest) },
+                ],
+            });
+            self.mix = Some((texture, bind_group, size));
+        }
+        &self.mix.as_ref().unwrap().0
+    }
+
     fn uniforms_for(&self, img: &ImageTexture, rect: [f32; 4], zoom: f64, orient: u32, alpha: f32) -> Uniforms {
         let pixel_art = self.pixel_art.0 && !img.vector && img.width.max(img.height) <= self.pixel_art.1;
         // zoom relative to the texture pixels
@@ -637,7 +785,7 @@ fn make_pipeline(
     vs: &str,
     fs: &str,
     format: wgpu::TextureFormat,
-    blend: bool,
+    blend: Option<wgpu::BlendState>,
 ) -> wgpu::RenderPipeline {
     let module = device.create_shader_module(shader);
     let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -656,11 +804,7 @@ fn make_pipeline(
             module: &module,
             entry_point: Some(fs),
             compilation_options: Default::default(),
-            targets: &[Some(wgpu::ColorTargetState {
-                format,
-                blend: if blend { Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING) } else { None },
-                write_mask: wgpu::ColorWrites::ALL,
-            })],
+            targets: &[Some(wgpu::ColorTargetState { format, blend, write_mask: wgpu::ColorWrites::ALL })],
         }),
         multiview_mask: None,
         cache: None,

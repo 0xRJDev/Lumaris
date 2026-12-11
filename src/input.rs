@@ -42,6 +42,13 @@ impl App {
                 }
             }
             Fit => self.fit(event_loop),
+            Slideshow => {
+                if self.slideshow.is_some() {
+                    self.cancel_slideshow();
+                } else {
+                    self.run(event_loop, menu::Action::SlideshowStart);
+                }
+            }
             FitScreen => self.toggle_fit_screen(event_loop),
             ActualSize => {
                 self.view.zoom_to(1.0);
@@ -70,7 +77,7 @@ impl App {
                 if self.info.is_some() {
                     self.toggle_info();
                 } else if self.slideshow.is_some() {
-                    self.stop_slideshow();
+                    self.cancel_slideshow();
                 } else if self.window.as_ref().is_some_and(|w| w.fullscreen().is_some()) {
                     self.toggle_fullscreen();
                 } else {
@@ -100,7 +107,7 @@ impl App {
             Action::CopyPath => desktop::copy_text(file.to_string_lossy().into_owned()),
             Action::Next => self.step(event_loop, 1),
             Action::Previous => self.step(event_loop, -1),
-            Action::Slideshow(0) => self.stop_slideshow(),
+            Action::Slideshow(0) => self.cancel_slideshow(),
             Action::Slideshow(ms) => self.start_slideshow(Duration::from_millis(ms)),
             Action::ToggleLoop => {
                 let mut s = settings::current().clone();
@@ -198,6 +205,11 @@ impl App {
             _ => 0,
         };
         let (ctrl, shift) = (self.mods.control_key(), self.mods.shift_key());
+        // 0 stops a running slideshow (otherwise it is a normal key: 100% by default)
+        if matches!(code, Some(KeyCode::Digit0 | KeyCode::Numpad0)) && self.slideshow.is_some() && self.mods.is_empty() {
+            self.cancel_slideshow();
+            return;
+        }
         if digit > 0 && (!shift || ctrl) && !self.mods.alt_key() {
             let ms = digit
                 * if ctrl && shift {

@@ -14,6 +14,7 @@ pub enum Command {
     ZoomIn,
     ZoomOut,
     ToggleFit,
+    Slideshow,
     Fit,
     FitScreen,
     ActualSize,
@@ -50,7 +51,8 @@ pub const COMMANDS: &[(Command, &str, &str, &[&str])] = &[
     (Last, "Last", "Last image", &["End"]),
     (ZoomIn, "ZoomIn", "Zoom in", &["Plus", "Equal"]),
     (ZoomOut, "ZoomOut", "Zoom out", &["Minus"]),
-    (ToggleFit, "ToggleFit", "Fit to window / 100%", &["Space"]),
+    (ToggleFit, "ToggleFit", "Fit to window / 100%", &[]),
+    (Slideshow, "Slideshow", "Start / stop the slideshow", &["Space"]),
     (Fit, "Fit", "Fit to window", &["Enter"]),
     (FitScreen, "FitScreen", "Fit to screen on / off (every image as large as the screen allows)", &["S"]),
     (ActualSize, "ActualSize", "Original size (100%)", &["0"]),
@@ -187,14 +189,34 @@ impl KeyMap {
     }
 
     fn load() -> KeyMap {
+        match std::fs::read_to_string(Self::path()) {
+            Ok(text) => KeyMap::from_text(&text),
+            Err(_) => KeyMap::defaults(),
+        }
+    }
+
+    /// The keys of keys.conf. A command the file doesn't list yet (added in a newer version)
+    /// gets its default keys, taken away from the commands that had them.
+    fn from_text(text: &str) -> KeyMap {
         let mut map = KeyMap::defaults();
-        let Ok(text) = std::fs::read_to_string(Self::path()) else { return map };
+        let mut listed = Vec::new();
         for line in text.lines().map(str::trim).filter(|l| !l.starts_with('#') && !l.is_empty()) {
             let Some((name, keys)) = line.split_once('=') else { continue };
             let Some((cmd, ..)) = COMMANDS.iter().find(|(_, n, ..)| n.eq_ignore_ascii_case(name.trim())) else { continue };
             let list: Vec<Binding> = keys.split(',').filter_map(parse).collect();
             if let Some(entry) = map.bindings.iter_mut().find(|(c, _)| c == cmd) {
                 entry.1 = list;
+            }
+            listed.push(*cmd);
+        }
+        if !listed.is_empty() {
+            let new: Vec<(Command, Vec<Binding>)> = map.bindings.iter().filter(|(c, _)| !listed.contains(c)).cloned().collect();
+            for (cmd, keys) in &new {
+                for (other, list) in map.bindings.iter_mut().filter(|(c, _)| c != cmd) {
+                    if listed.contains(other) {
+                        list.retain(|b| !keys.contains(b));
+                    }
+                }
             }
         }
         map
@@ -373,6 +395,15 @@ mod tests {
         assert_eq!(m.lookup(&Key::Character("c".into()), ModifiersState::CONTROL), Some(CopyImage));
         assert_eq!(m.lookup(&Key::Character(",".into()), ModifiersState::CONTROL), Some(Settings));
         assert_eq!(m.shortcut(CopyPath), "Ctrl+Shift+C");
+        assert_eq!(m.lookup(&Key::Named(NamedKey::Space), none), Some(Slideshow));
+        // keys.conf from before the slideshow key: Space moves from ToggleFit to Slideshow
+        let old = KeyMap::from_text("ToggleFit = Space\nFit = Enter\nZoomIn = Plus, Equal\n");
+        assert_eq!(old.lookup(&Key::Named(NamedKey::Space), none), Some(Slideshow));
+        assert!(old.keys(ToggleFit).is_empty());
+        // a key the user gave to a listed command stays when no new command wants it
+        let own = KeyMap::from_text("ToggleFit = T\nSlideshow = \n");
+        assert_eq!(own.lookup(&Key::Character("t".into()), none), Some(ToggleFit));
+        assert_eq!(own.lookup(&Key::Named(NamedKey::Space), none), None);
     }
 
     #[test]

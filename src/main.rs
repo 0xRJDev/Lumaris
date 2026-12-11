@@ -26,6 +26,7 @@ mod settings;
 mod settings_ui;
 mod testing;
 mod toast;
+mod transition;
 mod trash;
 mod ui;
 mod view;
@@ -138,8 +139,10 @@ struct App {
     navigation_panel: bool,
     nav: panel::Panel,
     map_drag: bool,
-    /// slideshow fade to a new image: when it started
-    fade_start: Option<Instant>,
+    /// slideshow transition to a new image
+    transition: Option<transition::Running>,
+    /// the window growing or shrinking to the new image's size: from, to, start, seconds
+    window_resize: Option<(PhysicalSize<u32>, PhysicalSize<u32>, Instant, f64)>,
     /// watches the folder being browsed for new and removed images
     watch: watch::Watch,
     _instance: Option<instance::Instance>,
@@ -147,24 +150,37 @@ struct App {
 
 impl App {
     fn title_for(path: &Path, suffix: &str) -> String {
-        let mut name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        if let Some(a) = archive::archive_of(path) {
+        Self::title_with(path, suffix, settings::current().bool("TitleShowsFolder"))
+    }
+
+    /// "image.png - Lumaris", with the folder: "folder/image.png - Lumaris"
+    fn title_with(path: &Path, suffix: &str, folder: bool) -> String {
+        let file_name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let mut name = file_name(path);
+        let archive = archive::archive_of(path);
+        if let Some(a) = &archive {
             // a page of a comic archive: "comic.cbz › page.jpg"
-            name = format!("{} › {name}", a.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+            name = format!("{} › {name}", file_name(a));
+        }
+        if folder && let Some(dir) = archive.as_deref().unwrap_or(path).parent().map(file_name).filter(|d| !d.is_empty()) {
+            name = format!("{dir}/{name}");
         }
         format!("{name}{suffix} - Lumaris")
     }
 
     fn show(&mut self, event_loop: &ActiveEventLoop, path: PathBuf, img: Arc<Decoded>) {
         let (Some(window), Some(renderer)) = (self.window.clone(), self.renderer.as_mut()) else { return };
-        let fade = self.slideshow.is_some() && settings::current().choice("Transition") == 1 && self.current.is_some();
-        if fade {
-            renderer.set_image_fading(&img);
-            self.fade_start = Some(Instant::now());
-        } else {
-            renderer.set_image(&img);
-            renderer.end_fade();
-            self.fade_start = None;
+        let kind = transition::Kind::from_setting(settings::current().choice("Transition"));
+        match kind.filter(|_| self.slideshow.is_some() && self.current.is_some()) {
+            Some(kind) => {
+                renderer.set_image_keeping_previous(&img);
+                self.transition = Some(transition::Running::start(kind));
+            }
+            None => {
+                renderer.set_image(&img);
+                renderer.end_transition();
+                self.transition = None;
+            }
         }
         self.nav.clear_image();
         window.set_title(&Self::title_for(&path, ""));
@@ -304,6 +320,12 @@ impl App {
                 o.get(i) != s.get(i)
             })
         };
+        if old.is_some()
+            && changed("TitleShowsFolder")
+            && let (Some(w), Some(path)) = (&self.window, &self.shown)
+        {
+            w.set_title(&Self::title_for(path, ""));
+        }
         if changed("KeepAbove")
             && (old.is_some() || s.bool("KeepAbove"))
             && let Some(k) = &self.kwin
@@ -360,6 +382,7 @@ impl ApplicationHandler<UserEvent> for App {
             }
             if self.files.index == before {
                 self.stop_slideshow(); // last image and no looping (or a single image)
+                self.message("Slideshow finished".into());
             }
         }
         self.next_animation_frame();
@@ -559,6 +582,7 @@ impl ApplicationHandler<UserEvent> for App {
                 self.redraw();
             }
             WindowEvent::RedrawRequested => {
+                self.step_window_resize();
                 let animating = self.view.step(Instant::now());
                 self.follow_zoom(event_loop);
                 // the window resized itself (following the zoom): place the panels again
@@ -587,16 +611,21 @@ impl ApplicationHandler<UserEvent> for App {
                         self.sync_overlays();
                     }
                 }
-                const FADE: f32 = 0.4;
-                let fade = self.fade_start.map(|t| (t.elapsed().as_secs_f32() / FADE).min(1.0));
+                let (frame, done) = match &self.transition {
+                    Some(t) => {
+                        let (f, done) = t.frame((size.0 as f32, size.1 as f32));
+                        ((!done).then_some(f), done)
+                    }
+                    None => (None, false),
+                };
                 if let Some(r) = self.renderer.as_mut() {
-                    r.render(self.view.image_rect(), self.view.zoom, self.orient, fade.filter(|f| *f < 1.0));
-                    if fade.is_some_and(|f| f >= 1.0) {
-                        r.end_fade();
-                        self.fade_start = None;
+                    r.render(self.view.image_rect(), self.view.zoom, self.orient, frame);
+                    if done {
+                        r.end_transition();
+                        self.transition = None;
                     }
                 }
-                if self.fade_start.is_some() {
+                if self.transition.is_some() {
                     self.redraw();
                 }
                 if !self.first_frame_done {
@@ -887,7 +916,8 @@ fn main() {
         navigation_panel: settings::current().bool("NavigationPanel"),
         nav: panel::Panel::new(),
         map_drag: false,
-        fade_start: None,
+        transition: None,
+        window_resize: None,
         _instance: single,
     };
     let result = event_loop.run_app(&mut app);
@@ -912,4 +942,20 @@ fn quit_now(code: i32) -> ! {
     let _ = std::io::stdout().flush();
     let _ = std::io::stderr().flush();
     unsafe { _exit(code) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn titles() {
+        let p = Path::new("/home/me/Pictures/cat.png");
+        assert_eq!(App::title_with(p, "", false), "cat.png - Lumaris");
+        assert_eq!(App::title_with(p, "", true), "Pictures/cat.png - Lumaris");
+        assert_eq!(App::title_with(Path::new("/cat.png"), "", true), "cat.png - Lumaris");
+        // a page of a comic archive: the archive's folder
+        let page = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/comic.cbz/page1.png");
+        assert_eq!(App::title_with(&page, "", true), "data/comic.cbz › page1.png - Lumaris");
+    }
 }

@@ -142,7 +142,8 @@ impl App {
         let current = self.slideshow.map(|d| d.as_millis() as u64).unwrap_or(0);
         let default_s = settings::current().number("SlideshowInterval");
         let start_label = format!("Start ({default_s} s per image)");
-        let mut slideshow: Vec<Item> = vec![Item::new(&start_label, "", Action::SlideshowStart), Item::separator()];
+        let start_key = keys::current().shortcut(keys::Command::Slideshow);
+        let mut slideshow: Vec<Item> = vec![Item::new(&start_label, &start_key, Action::SlideshowStart), Item::separator()];
         slideshow.extend(
             [
                 (0, "Off", "Esc"),

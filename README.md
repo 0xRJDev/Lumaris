@@ -49,15 +49,17 @@ choose it in **System Settings → Default Applications**.
 
 - **Smooth, sharp zoom:** zooms around the mouse pointer, with bicubic enlargement, smooth
   reduction, square pixels for pixel art and SVGs that stay sharp at any size.
-- **A window that fits:** opens centred and sized to the image, then grows and shrinks with your
-  zoom (Shift+wheel zooms just the image). For comics, **Fit to screen** (S) makes every page as
-  large as the screen allows, enlarging small pages to the full height or width.
+- **A window that fits:** opens centred and sized to the image, glides to the size of the next
+  one, and grows and shrinks with your zoom (Shift+wheel zooms just the image). For comics,
+  **Fit to screen** (S) makes every page as large as the screen allows, enlarging small pages to
+  the full height or width.
 - **Part of the desktop:** see-through window with the blurred desktop behind it, and a right-click
   menu in your KDE colours and font that can reach beyond the window.
 - **Browsing:** next and previous in natural order (`img2` before `img10`), sort orders, looping,
-  slideshows with fades, and comic archives (.cbz) that open like a folder. Hidden images
-  (`.image.png`) are skipped unless you open one directly, and images that other programs add to
-  or remove from the folder appear and disappear while you browse.
+  slideshows with transitions (fade, slide, zoom, wipe or random), and comic archives (.cbz) that
+  open like a folder. Hidden images (`.image.png`) are skipped unless you open one directly, and
+  images that other programs add to or remove from the folder appear and disappear while you
+  browse.
 - **Desktop tools:** open with your apps (default first), open the folder, copy the image or its
   path, move to the trash, set as wallpaper (KDE Plasma, GNOME), drag and drop, and your own
   commands on keys.
@@ -85,9 +87,10 @@ Every key can be changed on the **Keys** page (F1): click a key to change it, ×
 |---|---|
 | Right / Left | Next / previous image |
 | Mouse wheel, + / - | Zoom (Shift+wheel: the window keeps its size) |
-| Space / Enter | Fit or 100% / fit to window |
+| Enter | Fit to window |
 | S | Fit to screen on / off: every image as large as the screen allows (until Lumaris closes) |
-| 1 to 9 | Slideshow, 1 to 9 seconds per image |
+| Space | Start / stop the slideshow (Settings → Slideshow sets the speed) |
+| 1 to 9, 0 | Slideshow, 1 to 9 seconds per image; 0 (or Esc) stops it |
 | R, H, V | Rotate, flip horizontally, flip vertically |
 | Ctrl+C / Ctrl+Shift+C | Copy the image / its file path |
 | I, N, F1, Ctrl+, | Image info, navigation panel, keys, settings |

@@ -208,6 +208,17 @@ impl App {
         }
         self.slideshow = Some(interval);
         self.next_slide = Some(Instant::now() + interval);
+        let s = interval.as_secs_f64();
+        let unit = if s == 1.0 { "second" } else { "seconds" };
+        self.message(format!("Slideshow: {} {unit}", (s * 100.0).round() / 100.0));
+    }
+
+    /// Stops a running slideshow, with a message
+    pub(crate) fn cancel_slideshow(&mut self) {
+        if self.slideshow.is_some() {
+            self.stop_slideshow();
+            self.message("Slideshow cancelled".into());
+        }
     }
 
     pub(crate) fn stop_slideshow(&mut self) {

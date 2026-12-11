@@ -395,6 +395,7 @@ impl SettingsPanel {
             Some(h @ (Hit::Minus(i) | Hit::Plus(i))) => {
                 if let (Kind::Number { min, max, step, .. }, Value::Number(n)) = (&DEFS[i].kind, self.values.get(i)) {
                     let n = if matches!(h, Hit::Plus(_)) { n + step } else { n - step };
+                    let n = (n * 1000.0).round() / 1000.0; // 0.1 steps without float noise
                     self.set(i, Value::Number(n.clamp(*min, *max)))
                 } else {
                     Outcome::Nothing

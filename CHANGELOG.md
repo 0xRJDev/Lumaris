@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+- Option to show the folder in the window title: `folder/image.png` (Settings → Window → Folder
+  name in the title, off)
+- **Space starts and stops the slideshow** (it used to switch between fit and 100%, which now has
+  no key; give it one on the Keys page). A keys.conf from before moves Space over by itself
+- More slideshow transitions: slide left, right, up or down, zoom, wipe, and random (a different
+  one each time); Settings → Slideshow → Transition. They work with transparent images and
+  images of different sizes
+- **The window resizes smoothly** to the next image's size instead of jumping, in about a second
+  (Settings → Window → Window resize time, 0 for at once); in a slideshow it moves with the
+  transition
+- Fixed: the fade between transparent images showed the old image at full strength behind the
+  new one until the fade ended
+- Slideshows show a message when they start ("Slideshow: 3 seconds"), are cancelled or finish
+- 0 stops a running slideshow (otherwise it still shows the original size)
+
 ## 1.0.0 (2026-12-04)
 
 The first stable release: weeks of daily use without problems.

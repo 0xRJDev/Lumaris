@@ -65,7 +65,16 @@ impl App {
         self.view.set_min_fit_zoom(if self.fit_screen { f64::INFINITY } else { open.max(1.0) });
         if self.windowed().is_some() {
             let size = self.window_size_for(iw as u32, ih as u32, self.screen_size(event_loop));
-            self.apply_window_size(size);
+            let now = self.window.as_ref().map(|w| w.inner_size()).unwrap_or(size);
+            let time = settings::current().number("WindowResizeTime");
+            if time > 0.0 && now != size {
+                // over the resize time, or with the slideshow transition (step_window_resize)
+                self.window_resize = Some((now, size, Instant::now(), time));
+                self.redraw();
+            } else {
+                self.window_resize = None;
+                self.apply_window_size(size);
+            }
         }
         self.view.fit();
         self.followed_zoom = self.view.zoom;
@@ -77,6 +86,30 @@ impl App {
         self.fit_screen = !self.fit_screen;
         self.fit(event_loop);
         self.message(format!("Fit to screen {}", if self.fit_screen { "on" } else { "off" }));
+    }
+
+    /// During a transition: the window size between the old and the new image's size
+    pub(crate) fn step_window_resize(&mut self) {
+        let Some((from, to, start, seconds)) = self.window_resize else { return };
+        if self.windowed().is_none() {
+            self.window_resize = None;
+            return;
+        }
+        let e = match &self.transition {
+            Some(t) => t.eased() as f64,
+            None => {
+                let t = (start.elapsed().as_secs_f64() / seconds).min(1.0);
+                1.0 - (1.0 - t).powi(3) // fast start, gentle end
+            }
+        };
+        let lerp = |a: u32, b: u32| (a as f64 + (b as f64 - a as f64) * e).round() as u32;
+        let size = PhysicalSize::new(lerp(from.width, to.width), lerp(from.height, to.height));
+        if e >= 1.0 {
+            self.window_resize = None;
+        } else {
+            self.redraw(); // the next step
+        }
+        self.apply_window_size(size);
     }
 
     /// While zooming the window grows and shrinks with the image, up to the screen size.
