@@ -56,6 +56,9 @@ impl App {
             }
             PanLeft => self.pan_step(1.0, 0.0),
             PanRight => self.pan_step(-1.0, 0.0),
+            // while a tall image scrolls in the slideshow: faster / slower
+            PanUp if self.tall_scroll_speed(false) => {}
+            PanDown if self.tall_scroll_speed(true) => {}
             PanUp => self.pan_step(0.0, 1.0),
             PanDown => self.pan_step(0.0, -1.0),
             RotateRight => self.orient(event_loop, |p| (p.1, 1.0 - p.0)),
@@ -141,6 +144,7 @@ impl App {
             Action::RotateLeft => self.command(event_loop, keys::Command::RotateLeft),
             Action::FlipHorizontal => self.command(event_loop, keys::Command::FlipHorizontal),
             Action::FlipVertical => self.command(event_loop, keys::Command::FlipVertical),
+            Action::DualPage => self.toggle_dual_page(event_loop),
             Action::NavigationPanel => self.toggle_navigation_panel(),
             Action::Help => self.toggle_help(),
             Action::UserCommand(i) => {

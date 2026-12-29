@@ -37,13 +37,46 @@ impl App {
         }
     }
 
-    pub(crate) fn go_to_forced(&mut self, event_loop: &ActiveEventLoop, index: usize) {
-        self.files.index = index;
-        let path = self.files.current().to_path_buf();
-        if let Some((_, img)) = self.cache.iter().find(|(p, _)| *p == path) {
-            let img = img.clone();
-            self.show(event_loop, path, img);
+    pub(crate) fn toggle_dual_page(&mut self, event_loop: &ActiveEventLoop) {
+        self.dual_page = !self.dual_page;
+        let k = self.files.index;
+        self.go_to_forced(event_loop, k);
+    }
+
+    pub(crate) fn show_current(&mut self, event_loop: &ActiveEventLoop) {
+        if !self.dual_page {
+            let path = self.files.current().to_path_buf();
+            if let Some((_, img)) = self.cache.iter().find(|(p, _)| *p == path) {
+                let img = img.clone();
+                self.show(event_loop, path, img);
+            }
+            return;
         }
+        let left_idx = self.files.index & !1;
+        self.files.index = left_idx;
+        let left_path = self.files.files[left_idx].clone();
+        let right_path = self.files.files.get(left_idx + 1).cloned();
+        let left_img = self.cache.iter().find(|(p, _)| *p == left_path).map(|(_, img)| img.clone());
+        match right_path {
+            None => {
+                if let Some(l) = left_img {
+                    self.show(event_loop, left_path, l);
+                }
+            }
+            Some(rp) => {
+                let right_img = self.cache.iter().find(|(p, _)| *p == rp).map(|(_, img)| img.clone());
+                if let (Some(l), Some(r)) = (left_img, right_img) {
+                    let combined = Arc::new(decode::combine_side_by_side(&l, &r));
+                    self.show_dual(event_loop, left_path, rp, combined);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn go_to_forced(&mut self, event_loop: &ActiveEventLoop, index: usize) {
+        self.files.index = if self.dual_page { index & !1 } else { index };
+        self.shown = None;
+        self.show_current(event_loop);
         self.prefetch();
     }
 
@@ -116,15 +149,13 @@ impl App {
     }
 
     pub(crate) fn go_to(&mut self, event_loop: &ActiveEventLoop, index: usize) {
+        let index = if self.dual_page { index & !1 } else { index };
         if index >= self.files.files.len() || (index == self.files.index && self.shown.is_some()) {
             return;
         }
         self.files.index = index;
-        let path = self.files.current().to_path_buf();
-        if let Some((_, img)) = self.cache.iter().find(|(p, _)| *p == path) {
-            let img = img.clone();
-            self.show(event_loop, path, img);
-        }
+        self.shown = None;
+        self.show_current(event_loop);
         self.prefetch();
     }
 
@@ -138,6 +169,12 @@ impl App {
         // neighbours are guessed to be the size of the current image
         let guess = self.current.as_ref().map(|img| Self::image_bytes(img)).unwrap_or(0);
         let mut wanted = vec![self.files.index];
+        let required = if self.dual_page && self.files.index + 1 < self.files.files.len() {
+            wanted.push(self.files.index + 1);
+            2
+        } else {
+            1
+        };
         wanted.extend((1..=ahead).flat_map(|d| [self.neighbour(d), self.neighbour(-d)]).flatten());
         let mut paths: Vec<PathBuf> = Vec::new();
         for (n, k) in wanted.into_iter().enumerate() {
@@ -145,7 +182,7 @@ impl App {
             if paths.contains(p) || self.cache.iter().any(|(c, _)| c == p) {
                 continue;
             }
-            if n > 0 {
+            if n >= required {
                 if used + guess > limit {
                     break;
                 }
@@ -183,7 +220,7 @@ impl App {
         let mut used = 0;
         for (d, e) in kept {
             used += Self::image_bytes(&e.1);
-            if d == 0 || used <= limit {
+            if d == 0 || (self.dual_page && d == 1) || used <= limit {
                 self.cache.push(e);
             }
         }
@@ -196,8 +233,25 @@ impl App {
         if self.loop_folder { Some(k.rem_euclid(n) as usize) } else { (0..n).contains(&k).then_some(k as usize) }
     }
 
+    /// Target index for stepping `delta` pages (or pairs in dual page mode)
+    pub(crate) fn step_target(&self, delta: isize) -> Option<usize> {
+        if !self.dual_page {
+            return self.neighbour(delta);
+        }
+        let n = self.files.files.len();
+        let spreads = n.div_ceil(2);
+        let cur = (self.files.index / 2) as isize;
+        let target = cur + delta;
+        let s = if self.loop_folder {
+            Some(target.rem_euclid(spreads as isize) as usize)
+        } else {
+            (0..spreads as isize).contains(&target).then_some(target as usize)
+        };
+        s.map(|s| s * 2)
+    }
+
     pub(crate) fn step(&mut self, event_loop: &ActiveEventLoop, delta: isize) {
-        if let Some(k) = self.neighbour(delta) {
+        if let Some(k) = self.step_target(delta) {
             self.go_to(event_loop, k);
         }
     }
@@ -208,6 +262,7 @@ impl App {
         }
         self.slideshow = Some(interval);
         self.next_slide = Some(Instant::now() + interval);
+        self.setup_tall_scroll();
         let s = interval.as_secs_f64();
         let unit = if s == 1.0 { "second" } else { "seconds" };
         self.message(format!("Slideshow: {} {unit}", (s * 100.0).round() / 100.0));
@@ -224,5 +279,6 @@ impl App {
     pub(crate) fn stop_slideshow(&mut self) {
         self.slideshow = None;
         self.next_slide = None;
+        self.tall = None;
     }
 }

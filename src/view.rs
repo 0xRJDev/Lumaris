@@ -139,6 +139,16 @@ impl View {
         self.fit_mode = false;
     }
 
+    /// Shows the image at `zoom`, its top at the top of the window, centred across (tall images)
+    pub fn show_top(&mut self, zoom: f64) {
+        self.fit_mode = false;
+        self.zoom = zoom;
+        self.target = zoom;
+        self.anchor = (self.win.0 / 2.0, 0.0);
+        self.point = (0.0, -self.img.1 / 2.0);
+        self.last_tick = None;
+    }
+
     pub fn pan(&mut self, dx: f64, dy: f64) {
         let c = self.center_at(self.zoom);
         self.set_center((c.0 + dx, c.1 + dy));

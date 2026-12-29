@@ -8,12 +8,20 @@ pub enum Value {
     Bool(bool),
     Choice(usize),
     Number(f64),
+    Colour([u8; 3]),
 }
 
 pub enum Kind {
     Bool,
     Choice(&'static [&'static str]),
-    Number { min: f64, max: f64, step: f64, unit: &'static str },
+    Number {
+        min: f64,
+        max: f64,
+        step: f64,
+        unit: &'static str,
+    },
+    /// #rrggbb
+    Colour,
 }
 
 pub struct Def {
@@ -31,8 +39,11 @@ pub const SECTIONS: &[&str] = &["Window", "Background", "Zoom", "Navigation", "S
 
 pub const ASPECTS: &[&str] = &["4:3", "16:10", "16:9", "21:9", "32:9", "No limit"];
 pub const BACKGROUNDS: &[&str] = &["Blurred desktop", "See-through desktop", "Solid colour", "Checkerboard"];
-pub const COLOURS: &[&str] = &["Black", "Dark grey", "Grey", "White"];
+pub const COLOURS: &[&str] = &["Black", "Dark grey", "Grey", "White", "Title bar", "Custom"];
+const TITLE_BAR: usize = 4; // in COLOURS
+pub const CUSTOM: usize = 5;
 pub const FIT_MODES: &[&str] = &["Shrink large images", "Also enlarge small images"];
+pub const UPSCALERS: &[&str] = &["Bicubic", "FSR 1", "Anime4K"];
 pub const WHEEL: &[&str] = &["Zoom", "Next / previous image"];
 pub const SORT: &[&str] = &["Name", "Date modified", "File size", "Random"];
 pub const RAW: &[&str] = &["Embedded preview (fast)", "Develop RAW (best quality)"];
@@ -122,11 +133,26 @@ pub const DEFS: &[Def] = &[
         "Background",
         "BackgroundOpacity",
         "Background opacity",
-        Number { min: 0.0, max: 100.0, step: 10.0, unit: "%" },
+        Number { min: 0.0, max: 100.0, step: 5.0, unit: "%" },
         N(0.0),
         "With the desktop backgrounds: how much the background colour covers the desktop"
     ),
-    def!("Background", "BackgroundColour", "Background colour", Choice(COLOURS), C(0), "Colour around the image"),
+    def!(
+        "Background",
+        "BackgroundColour",
+        "Background colour",
+        Choice(COLOURS),
+        C(0),
+        "Colour around the image; Title bar: the one of KDE's colour scheme"
+    ),
+    def!(
+        "Background",
+        "CustomColour",
+        "Custom colour",
+        Colour,
+        Value::Colour([32, 32, 32]),
+        "Used when the background colour is Custom; click it and type, like #202020"
+    ),
     def!("Zoom", "FitMode", "Fit to window", Choice(FIT_MODES), C(0), "Whether small images are enlarged to fill the window"),
     def!("Zoom", "SmoothZoom", "Smooth zoom animation", Bool, B(true), "Glide to the new zoom instead of jumping"),
     def!("Zoom", "WheelAction", "Mouse wheel", Choice(WHEEL), C(0), "What the mouse wheel does (Ctrl+wheel does the other)"),
@@ -137,6 +163,14 @@ pub const DEFS: &[Def] = &[
         Number { min: 5.0, max: 50.0, step: 5.0, unit: "%" },
         N(20.0),
         "How much one wheel notch or +/- zooms"
+    ),
+    def!(
+        "Zoom",
+        "Upscaler",
+        "Enlarging",
+        Choice(UPSCALERS),
+        C(2),
+        "How images are enlarged past 100%: Bicubic is soft, FSR 1 keeps edges sharp, Anime4K suits drawings and anime"
     ),
     def!(
         "Zoom",
@@ -192,6 +226,46 @@ pub const DEFS: &[Def] = &[
     def!("Slideshow", "SlideshowStopAtEnd", "Stop at the last image", Bool, B(false), "Stop instead of starting over"),
     def!("Slideshow", "SlideshowFullScreen", "Start in full screen", Bool, B(false), "Switch to full screen when a slideshow starts"),
     def!("Slideshow", "Transition", "Transition", Choice(crate::transition::NAMES), C(1), "How the slideshow changes images"),
+    def!(
+        "Slideshow",
+        "TallScroll",
+        "Scroll tall images",
+        Bool,
+        B(true),
+        "Images taller than the window are scrolled down slowly instead of shown whole; the slideshow waits at the bottom"
+    ),
+    def!(
+        "Slideshow",
+        "TallScrollShape",
+        "Tall images: height at least",
+        Number { min: 1.5, max: 10.0, step: 0.5, unit: "× width" },
+        N(2.0),
+        "Only images at least this many times as tall as wide scroll (comic pages are about 1.5)"
+    ),
+    def!(
+        "Slideshow",
+        "TallScrollZoom",
+        "Tall images: zoom",
+        Number { min: 25.0, max: 400.0, step: 5.0, unit: "%" },
+        N(80.0),
+        "Zoom while scrolling (images wider than the window are fitted to its width)"
+    ),
+    def!(
+        "Slideshow",
+        "TallScrollSpeed",
+        "Tall images: screens per minute",
+        Number { min: 0.5, max: 30.0, step: 0.5, unit: "" },
+        N(4.5),
+        "Scroll speed, in window heights per minute (Up / Down change it while scrolling)"
+    ),
+    def!(
+        "Formats",
+        "Hdr",
+        "Show HDR images in HDR",
+        Bool,
+        B(true),
+        "On an HDR screen, show HDR photos (Ultra HDR JPEG, phone HEIC, HDR10 AVIF/HEIC, JPEG XR, EXR) brighter than SDR white"
+    ),
     def!("Formats", "PlayAnimations", "Play animations", Bool, B(true), "Play animated GIF, WebP and PNG files"),
     def!("Formats", "RawMode", "Camera RAW files", Choice(RAW), C(0), "Show the camera's embedded preview, or develop the RAW data (slow)"),
     def!(
@@ -234,7 +308,7 @@ pub struct Settings {
     values: Vec<Value>,
 }
 
-fn index(key: &str) -> usize {
+pub fn index(key: &str) -> usize {
     DEFS.iter().position(|d| d.key == key).unwrap_or_else(|| panic!("unknown setting {key}"))
 }
 
@@ -262,6 +336,15 @@ impl Settings {
             Value::Number(n) => n,
             _ => 0.0,
         }
+    }
+    /// The colour around the image (0..1)
+    pub fn background_colour(&self) -> [f64; 3] {
+        let rgb = match (self.choice("BackgroundColour"), self.values[index("CustomColour")]) {
+            (TITLE_BAR, _) => crate::ui::title_bar_colour(),
+            (CUSTOM, Value::Colour(c)) => c,
+            (choice, _) => return colour(choice),
+        };
+        rgb.map(|c| c as f64 / 255.0)
     }
 
     pub fn path() -> PathBuf {
@@ -294,6 +377,7 @@ impl Settings {
                     .parse::<f64>()
                     .ok()
                     .map(|n| Value::Number(n.clamp(*min, *max))),
+                Kind::Colour => parse_colour(v).map(Value::Colour),
             };
             if let Some(value) = value {
                 s.values[i] = value;
@@ -316,11 +400,13 @@ impl Settings {
                         format!(" ({min}..{max}{})", if unit.is_empty() { String::new() } else { format!(" {unit}") })
                     }
                     Kind::Bool => " (true | false)".into(),
+                    Kind::Colour => " (#rrggbb)".into(),
                 };
                 let value = match (self.values[i], &d.kind) {
                     (Value::Bool(b), _) => b.to_string(),
                     (Value::Choice(c), Kind::Choice(o)) => o.get(c).copied().unwrap_or("").to_string(),
                     (Value::Number(n), _) => format!("{n}"),
+                    (Value::Colour(c), _) => colour_text(c),
                     _ => String::new(),
                 };
                 out.push_str(&format!(
@@ -366,11 +452,45 @@ pub fn aspect_ratio(choice: usize) -> f64 {
     }
 }
 
-pub fn colour(choice: usize) -> [f64; 3] {
+/// "#rrggbb" (the # may be missing)
+pub fn parse_colour(text: &str) -> Option<[u8; 3]> {
+    let hex = text.strip_prefix('#').unwrap_or(text);
+    if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let n = u32::from_str_radix(hex, 16).ok()?;
+    Some([(n >> 16) as u8, (n >> 8) as u8, n as u8])
+}
+
+pub fn colour_text([r, g, b]: [u8; 3]) -> String {
+    format!("#{r:02x}{g:02x}{b:02x}")
+}
+
+fn colour(choice: usize) -> [f64; 3] {
     match choice {
         1 => [0.12, 0.12, 0.12],
         2 => [0.4, 0.4, 0.4],
         3 => [1.0, 1.0, 1.0],
         _ => [0.0, 0.0, 0.0],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn colours() {
+        assert_eq!(parse_colour("#151515"), Some([21, 21, 21]));
+        assert_eq!(parse_colour("147FE6"), Some([20, 127, 230]));
+        for wrong in ["", "#15151", "#1515155", "#15151g", "+15151", "#\u{e9}\u{e9}\u{e9}"] {
+            assert_eq!(parse_colour(wrong), None, "{wrong}");
+        }
+        assert_eq!(colour_text([20, 127, 230]), "#147fe6");
+        assert_eq!((COLOURS[TITLE_BAR], COLOURS[CUSTOM]), ("Title bar", "Custom"));
+        let mut s = Settings::defaults();
+        s.set(index("BackgroundColour"), Value::Choice(CUSTOM));
+        s.set(index("CustomColour"), Value::Colour([255, 0, 51]));
+        assert_eq!(s.background_colour(), [1.0, 0.0, 0.2]);
     }
 }

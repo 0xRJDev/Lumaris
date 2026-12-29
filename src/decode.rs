@@ -36,14 +36,47 @@ pub struct Decoded {
     pub vector: Option<Arc<resvg::usvg::Tree>>,
     pub pixel_width: u32,
     pub pixel_height: u32,
+    /// HDR images: what makes them brighter than SDR on an HDR screen (`rgba` is the SDR version)
+    pub hdr: Option<crate::hdr::Hdr>,
 }
 
 impl Decoded {
     fn raster(img: DynamicImage) -> Decoded {
         let rgba = img.into_rgba8();
         let (width, height) = rgba.dimensions();
-        Decoded { width, height, rgba: rgba.into_raw(), frames: Vec::new(), vector: None, pixel_width: width, pixel_height: height }
+        Decoded {
+            width,
+            height,
+            rgba: rgba.into_raw(),
+            frames: Vec::new(),
+            vector: None,
+            pixel_width: width,
+            pixel_height: height,
+            hdr: None,
+        }
     }
+}
+
+/// Combines two decoded images side by side (left, then right), vertically centred.
+pub fn combine_side_by_side(left: &Decoded, right: &Decoded) -> Decoded {
+    let (lw, lh) = (left.pixel_width as usize, left.pixel_height as usize);
+    let (rw, rh) = (right.pixel_width as usize, right.pixel_height as usize);
+    let (w, h) = (lw + rw, lh.max(rh));
+    let mut rgba = vec![0u8; w * h * 4];
+    let ly0 = (h - lh) / 2;
+    for y in 0..lh {
+        let src = y * lw * 4;
+        let dst = ((ly0 + y) * w) * 4;
+        rgba[dst..dst + lw * 4].copy_from_slice(&left.rgba[src..src + lw * 4]);
+    }
+    let ry0 = (h - rh) / 2;
+    for y in 0..rh {
+        let src = y * rw * 4;
+        let dst = ((ry0 + y) * w + lw) * 4;
+        rgba[dst..dst + rw * 4].copy_from_slice(&right.rgba[src..src + rw * 4]);
+    }
+    let (w, h) = (w as u32, h as u32);
+    Decoded { width: w, height: h, rgba, frames: Vec::new(), vector: None, pixel_width: w, pixel_height: h, hdr: None }
 }
 
 fn extension(path: &Path) -> String {
@@ -65,6 +98,8 @@ pub fn decode(path: &Path) -> Result<Decoded, String> {
     match extension(path).as_str() {
         "svg" | "svgz" => decode_svg(path),
         "heic" | "heif" | "hif" => decode_heif(path),
+        "avif" if crate::hdr::wanted() => decode_heif(path).or_else(|_| decode_image(path)),
+        "jxr" | "wdp" | "hdp" => decode_jxr(path),
         "jxl" => decode_jxl(path),
         "psd" | "psb" => decode_psd(path),
         "kra" | "ora" => decode_merged_image(path),
@@ -132,7 +167,7 @@ fn decode_image(path: &Path) -> Result<Decoded, String> {
     img.apply_orientation(orientation);
     let mut d = match img {
         // floating point images (EXR, HDR) hold linear light: tone map to sRGB
-        DynamicImage::ImageRgb32F(_) | DynamicImage::ImageRgba32F(_) => tone_map(img.into_rgba32f()),
+        DynamicImage::ImageRgb32F(_) | DynamicImage::ImageRgba32F(_) => linear_image(img.into_rgba32f()),
         img => Decoded::raster(img),
     };
     if let Some(icc) = icc {
@@ -159,7 +194,21 @@ fn decode_jpeg(bytes: &[u8]) -> Option<Result<Decoded, String>> {
     if let Some(icc) = icc {
         to_srgb(&icc, &mut d.rgba);
     }
+    if crate::hdr::wanted() {
+        d.hdr = crate::hdr::ultra_hdr(bytes, orientation).filter(|g| g.fits(d.width, d.height)).map(crate::hdr::Hdr::GainMap);
+    }
     Some(Ok(d))
+}
+
+/// Linear light (EXR, Radiance HDR, JPEG XR; 1.0 = SDR white): tone mapped for SDR, and kept
+/// for HDR screens
+fn linear_image(img: image::Rgba32FImage) -> Decoded {
+    let hdr = crate::hdr::wanted().then(|| crate::hdr::Hdr::Linear {
+        width: img.width(),
+        height: img.height(),
+        rgba: crate::hdr::to_half(img.as_raw()),
+    });
+    Decoded { hdr, ..tone_map(img) }
 }
 
 /// Linear light (HDR) to 8 bit sRGB: a soft shoulder keeps highlights instead of clipping them.
@@ -175,7 +224,7 @@ fn tone_map(img: image::Rgba32FImage) -> Decoded {
     for p in img.pixels() {
         rgba.extend_from_slice(&[encode(p.0[0]), encode(p.0[1]), encode(p.0[2]), (p.0[3].clamp(0.0, 1.0) * 255.0 + 0.5) as u8]);
     }
-    Decoded { width: w, height: h, rgba, frames: Vec::new(), vector: None, pixel_width: w, pixel_height: h }
+    Decoded { width: w, height: h, rgba, frames: Vec::new(), vector: None, pixel_width: w, pixel_height: h, hdr: None }
 }
 
 /// Photoshop (PSD/PSB): the flattened image every file contains (the image data section).
@@ -263,7 +312,7 @@ fn decode_psd(path: &Path) -> Result<Decoded, String> {
         rgba.extend_from_slice(&[r, g, b, a]);
     }
     let (w, h) = (w as u32, h as u32);
-    Ok(Decoded { width: w, height: h, rgba, frames: Vec::new(), vector: None, pixel_width: w, pixel_height: h })
+    Ok(Decoded { width: w, height: h, rgba, frames: Vec::new(), vector: None, pixel_width: w, pixel_height: h, hdr: None })
 }
 
 /// JPEG 2000 (OpenJPEG, ported to Rust)
@@ -323,7 +372,7 @@ fn decode_xcf(path: &Path) -> Result<Decoded, String> {
         let un = |v: f32| if a > 0.0 { (v / a * 255.0 + 0.5).min(255.0) as u8 } else { 0 };
         rgba.extend_from_slice(&[un(px[0]), un(px[1]), un(px[2]), (a * 255.0 + 0.5) as u8]);
     }
-    Ok(Decoded { width: w, height: h, rgba, frames: Vec::new(), vector: None, pixel_width: w, pixel_height: h })
+    Ok(Decoded { width: w, height: h, rgba, frames: Vec::new(), vector: None, pixel_width: w, pixel_height: h, hdr: None })
 }
 
 /// PDF: the first page, rendered by Poppler (pdftocairo) at about twice the screen height
@@ -402,7 +451,7 @@ fn animation<'a>(dec: impl AnimationDecoder<'a>) -> Result<Decoded, String> {
     if frames.len() == 1 {
         frames.clear();
     }
-    Ok(Decoded { width: size.0, height: size.1, rgba, frames, vector: None, pixel_width: size.0, pixel_height: size.1 })
+    Ok(Decoded { width: size.0, height: size.1, rgba, frames, vector: None, pixel_width: size.0, pixel_height: size.1, hdr: None })
 }
 
 /// System fonts (for text in SVG files), loaded once on first use
@@ -473,14 +522,44 @@ pub fn render_svg(tree: Arc<resvg::usvg::Tree>, width: u32, height: u32, scale: 
             }
         }
     }
-    Ok(Decoded { width, height, rgba, frames: Vec::new(), vector: Some(tree), pixel_width: pw, pixel_height: ph })
+    Ok(Decoded { width, height, rgba, frames: Vec::new(), vector: Some(tree), pixel_width: pw, pixel_height: ph, hdr: None })
 }
 
 fn decode_heif(path: &Path) -> Result<Decoded, String> {
-    use libheif_rs::{ColorSpace, HeifContext, LibHeif, RgbChroma};
+    use libheif_rs::{ColorPrimaries, ColorSpace, HeifContext, LibHeif, RgbChroma, TransferCharacteristics};
     let lib = LibHeif::new();
     let ctx = HeifContext::read_from_file(path.to_str().ok_or("path")?).map_err(|e| e.to_string())?;
     let handle = ctx.primary_image_handle().map_err(|e| e.to_string())?;
+    // HDR10 / HLG (AVIF, HEIC): decoded to linear light
+    if crate::hdr::wanted()
+        && let Some(nclx) = handle.color_profile_nclx()
+        && handle.luma_bits_per_pixel() > 8
+    {
+        let transfer = match nclx.transfer_characteristics() {
+            TransferCharacteristics::ITU_R_BT_2100_0_PQ => Some(crate::hdr::Transfer::Pq),
+            TransferCharacteristics::ITU_R_BT_2100_0_HLG => Some(crate::hdr::Transfer::Hlg),
+            _ => None,
+        };
+        let primaries = match nclx.color_primaries() {
+            ColorPrimaries::ITU_R_BT_2020_2_and_2100_0 => crate::hdr::Primaries::Bt2020,
+            ColorPrimaries::SMPTE_EG_432_1 => crate::hdr::Primaries::DisplayP3,
+            _ => crate::hdr::Primaries::Bt709,
+        };
+        if let Some(transfer) = transfer {
+            let img = lib.decode(&handle, ColorSpace::Rgb(RgbChroma::HdrRgbaLe), None).map_err(|e| e.to_string())?;
+            let planes = img.planes();
+            let plane = planes.interleaved.ok_or("no image data")?;
+            let (w, h) = (plane.width, plane.height);
+            let max = ((1u32 << plane.bits_per_pixel.clamp(9, 16)) - 1) as f32;
+            let mut px = Vec::with_capacity((w * h * 4) as usize);
+            for row in plane.data.chunks(plane.stride).take(h as usize) {
+                px.extend(row[..(w * 8) as usize].as_chunks::<2>().0.iter().map(|b| u16::from_le_bytes([b[0], b[1]]) as f32 / max));
+            }
+            crate::hdr::signal_to_linear(&mut px, transfer, primaries);
+            let img = image::Rgba32FImage::from_raw(w, h, px).ok_or("image size")?;
+            return Ok(linear_image(img));
+        }
+    }
     // libheif applies the orientation (irot/imir) while decoding
     let icc = handle.color_profile_raw().map(|p| p.data);
     let img = lib.decode(&handle, ColorSpace::Rgb(RgbChroma::Rgba), None).map_err(|e| e.to_string())?;
@@ -494,7 +573,80 @@ fn decode_heif(path: &Path) -> Result<Decoded, String> {
     if let (Some(icc), true) = (icc, crate::settings::current().bool("ColourProfiles")) {
         to_srgb(&icc, &mut rgba);
     }
-    Ok(Decoded { width: w, height: h, rgba, frames: Vec::new(), vector: None, pixel_width: w, pixel_height: h })
+    // phone photos with a gain map after the HEIF data (OPPO)
+    let hdr = if crate::hdr::wanted() {
+        std::fs::read(path).ok().and_then(|bytes| crate::hdr::oppo_heic(&bytes)).filter(|g| g.fits(w, h)).map(crate::hdr::Hdr::GainMap)
+    } else {
+        None
+    };
+    Ok(Decoded { width: w, height: h, rgba, frames: Vec::new(), vector: None, pixel_width: w, pixel_height: h, hdr })
+}
+
+/// JPEG XR (Windows HDR screenshots and photos): floating point formats hold linear scRGB
+fn decode_jxr(path: &Path) -> Result<Decoded, String> {
+    use jpegxr::{BitDepth, ColorFormat, Decoder};
+    let img = Decoder::open(path).and_then(|mut d| d.decode()).map_err(|e| e.to_string())?;
+    let (w, h) = img.dimensions();
+    let format = img.pixel_format();
+    if !matches!(format.color_format(), ColorFormat::Rgb | ColorFormat::Luma) {
+        return Err(format!("JPEG XR colour format {:?} is not supported", format.color_format()));
+    }
+    let sample_bytes = match format.bit_depth() {
+        BitDepth::Eight => 1,
+        BitDepth::HalfFloat | BitDepth::Sixteen => 2,
+        BitDepth::Float => 4,
+        other => return Err(format!("JPEG XR bit depth {other:?} is not supported")),
+    };
+    let pixel_bytes = format.bytes_per_pixel();
+    let channels = format.channel_count() as usize;
+    let (alpha, bgr, grey) = (format.has_alpha(), format.is_bgr_order(), format.color_format() == ColorFormat::Luma);
+    let stride = img.stride();
+    let data = img.pixels();
+    let sample = |p: &[u8], i: usize| -> f32 {
+        let b = &p[i * sample_bytes..];
+        match format.bit_depth() {
+            BitDepth::Eight => b[0] as f32 / 255.0,
+            BitDepth::Sixteen => u16::from_le_bytes([b[0], b[1]]) as f32 / 65535.0,
+            BitDepth::HalfFloat => half::f16::from_bits(u16::from_le_bytes([b[0], b[1]])).to_f32(),
+            _ => f32::from_le_bytes([b[0], b[1], b[2], b[3]]),
+        }
+    };
+    let mut px = Vec::with_capacity((w * h * 4) as usize);
+    for row in data.chunks(stride).take(h as usize) {
+        for p in row[..w as usize * pixel_bytes].chunks_exact(pixel_bytes) {
+            let (r, g, b) = if grey {
+                let v = sample(p, 0);
+                (v, v, v)
+            } else if bgr {
+                (sample(p, 2), sample(p, 1), sample(p, 0))
+            } else {
+                (sample(p, 0), sample(p, 1), sample(p, 2))
+            };
+            let a = if alpha { sample(p, channels - 1) } else { 1.0 };
+            let un = if format.premultiplied_alpha() && a > 0.0 { 1.0 / a } else { 1.0 };
+            // (premultiplied with alpha 0 everywhere is handled below as opaque)
+            px.extend_from_slice(&[r * un, g * un, b * un, a]);
+        }
+    }
+    // NVIDIA HDR screenshots have alpha 0 everywhere: opaque
+    if alpha && px.as_chunks::<4>().0.iter().all(|p| p[3] == 0.0) {
+        for p in px.as_chunks_mut::<4>().0 {
+            p[3] = 1.0;
+        }
+    }
+    let img = image::Rgba32FImage::from_raw(w, h, px).ok_or("image size")?;
+    if format.bit_depth() == BitDepth::Eight || format.bit_depth() == BitDepth::Sixteen {
+        // integer formats are sRGB encoded
+        return Ok(Decoded::raster(DynamicImage::ImageRgba32F(img)));
+    }
+    // scRGB: 1.0 is 80 nits; SDR white is 203 nits (BT.2408)
+    let mut img = img;
+    for v in img.pixels_mut() {
+        for c in &mut v.0[..3] {
+            *c *= 80.0 / 203.0;
+        }
+    }
+    Ok(linear_image(img))
 }
 
 fn decode_jxl(path: &Path) -> Result<Decoded, String> {
@@ -527,6 +679,10 @@ fn fit_to_gpu(d: &mut Decoded) {
     let (w, h) = (((d.pixel_width as f64 * s) as u32).clamp(1, max), ((d.pixel_height as f64 * s) as u32).clamp(1, max));
     d.rgba = image::imageops::resize(&src, w, h, image::imageops::FilterType::Triangle).into_raw();
     (d.pixel_width, d.pixel_height) = (w, h);
+    // linear HDR pixels are not reduced: shown as SDR
+    if matches!(d.hdr, Some(crate::hdr::Hdr::Linear { .. })) {
+        d.hdr = None;
+    }
 }
 
 /// Decodes on worker threads and sends the results as `UserEvent::Decoded`.
@@ -626,6 +782,7 @@ mod tests {
             vector: None,
             pixel_width: w,
             pixel_height: h,
+            hdr: None,
         };
         set_max_texture(100);
         let mut big = still(300, 50);
@@ -674,5 +831,75 @@ mod svg_tests {
         }
         let text = (0..60).flat_map(|x| (64..78).map(move |y| (x, y))).filter(|&(x, y)| at(x as f64, y as f64)[3] > 0).count();
         assert!(text > 20, "text pixels: {text}");
+    }
+
+    #[test]
+    fn combine_side_by_side_centres_shorter() {
+        let mk = |w: u32, h: u32, color: [u8; 4]| super::Decoded {
+            width: w,
+            height: h,
+            rgba: color.iter().copied().cycle().take((w * h * 4) as usize).collect(),
+            frames: Vec::new(),
+            vector: None,
+            pixel_width: w,
+            pixel_height: h,
+            hdr: None,
+        };
+        let left = mk(2, 2, [255, 0, 0, 255]);
+        let right = mk(3, 4, [0, 0, 255, 255]);
+        let c = super::combine_side_by_side(&left, &right);
+        assert_eq!((c.width, c.height), (5, 4));
+        let px = |x: u32, y: u32| {
+            let i = ((y * c.width + x) * 4) as usize;
+            [c.rgba[i], c.rgba[i + 1], c.rgba[i + 2], c.rgba[i + 3]]
+        };
+        // left (2x2) is vertically centred in height 4 -> rows 1..3
+        assert_eq!(px(0, 0), [0, 0, 0, 0]);
+        assert_eq!(px(0, 1), [255, 0, 0, 255]);
+        assert_eq!(px(1, 2), [255, 0, 0, 255]);
+        assert_eq!(px(0, 3), [0, 0, 0, 0]);
+        // right (3x4) fills x=2..5, y=0..4
+        assert_eq!(px(2, 0), [0, 0, 255, 255]);
+        assert_eq!(px(4, 3), [0, 0, 255, 255]);
+    }
+}
+
+#[cfg(test)]
+mod hdr_samples {
+    /// Decodes the HDR samples in $LUMARIS_HDR_SAMPLES (manual check)
+    #[test]
+    #[ignore]
+    fn hdr_samples() {
+        let Some(dir) = std::env::var_os("LUMARIS_HDR_SAMPLES") else { return };
+        let mut paths: Vec<_> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()).collect();
+        paths.sort();
+        for p in paths {
+            let t = std::time::Instant::now();
+            match super::decode(&p) {
+                Ok(d) => {
+                    let what = match &d.hdr {
+                        Some(crate::hdr::Hdr::GainMap(g)) => {
+                            format!(
+                                "gain map {}x{} min {:?} max {:?} gamma {:?} cap {}..{}",
+                                g.width, g.height, g.min, g.max, g.gamma, g.capacity_min, g.capacity_max
+                            )
+                        }
+                        Some(crate::hdr::Hdr::Linear { width, height, rgba }) => {
+                            let peak = rgba.iter().map(|v| half::f16::from_bits(*v).to_f32()).fold(0.0f32, f32::max);
+                            format!("linear {width}x{height} peak {peak:.2}")
+                        }
+                        None => "SDR".into(),
+                    };
+                    println!(
+                        "{}: {}x{} {what} ({} ms)",
+                        p.file_name().unwrap().to_string_lossy(),
+                        d.width,
+                        d.height,
+                        t.elapsed().as_millis()
+                    );
+                }
+                Err(e) => println!("{}: error {e}", p.display()),
+            }
+        }
     }
 }

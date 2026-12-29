@@ -1,5 +1,36 @@
 # Changelog
 
+## Unreleased
+
+### New
+
+- **Tall images in the slideshow scroll down:** a tall image (at least twice as tall as wide,
+  like a webtoon strip; ordinary comic pages are shown whole) is shown at 80% from its top and
+  scrolled down slowly; at the bottom the slideshow waits as usual, then moves on. Up / Down
+  change the speed, the wheel or a drag scrolls by hand (it goes on by itself two seconds
+  later). Settings → Slideshow: shape, zoom and speed (window heights per minute), or turn it
+  off.
+- **Background colour to match your theme:** "Title bar" takes the title bar colour of KDE's
+  colour scheme, "Custom" any colour you type (Settings → Background). Together with the
+  background opacity the window can look like its title bar
+- **Sharper enlarging:** zoomed-in images are enlarged with Anime4K (its largest networks),
+  which removes blur and compression softness and redraws the image at twice the size with
+  clean lines (about 15 ms for a comic page, once per image), instead of bicubic. Images too
+  large for it (over 16 megapixels) and HDR images use AMD FSR 1 (edge-aware upscaling and
+  sharpening, instant). Settings → Zoom → Enlarging: Bicubic, FSR 1 or Anime4K.
+- **HDR images in HDR:** on an HDR screen, HDR photos are shown brighter than SDR white, as
+  much as the screen allows: Ultra HDR JPEGs (Android phones, Google Pixel, OPPO, Samsung …),
+  HEIC photos with a gain map from OPPO phones, HDR10/HLG AVIF and HEIC, JPEG XR (.jxr, Windows
+  and NVIDIA HDR screenshots) and EXR/Radiance HDR. The brightness the screen can reach is read
+  from KDE's display settings. Settings → Formats → Show HDR images in HDR. On SDR screens they
+  are shown as before
+- **JPEG XR (.jxr, .wdp, .hdp) support**
+
+### Fixed
+
+- The background opacity was rounded to 0, 33, 67 or 100% on GPUs that offer a 10-bit format
+  first; it is now exact
+
 ## 1.1.0 (2026-12-11)
 
 ### New

@@ -24,7 +24,8 @@ fn kde_color(ini: &HashMap<String, HashMap<String, String>>, group: &str, key: &
         .unwrap_or(fallback)
 }
 
-fn load_style() -> Style {
+/// KDE's settings (empty on other desktops)
+fn kdeglobals() -> HashMap<String, HashMap<String, String>> {
     let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
     let cfg = std::env::var_os("XDG_CONFIG_HOME").map(std::path::PathBuf::from).unwrap_or(home.join(".config"));
     let text = std::fs::read_to_string(cfg.join("kdeglobals")).unwrap_or_default();
@@ -38,6 +39,18 @@ fn load_style() -> Style {
             ini.entry(section.clone()).or_default().insert(k.trim().into(), v.trim().into());
         }
     }
+    ini
+}
+
+/// The title bar colour of KDE's colour scheme, else its window colour
+pub fn title_bar_colour() -> [u8; 3] {
+    let ini = kdeglobals();
+    let window = kde_color(&ini, "Colors:Window", "BackgroundNormal", [32, 35, 38]);
+    kde_color(&ini, "WM", "activeBackground", window)
+}
+
+fn load_style() -> Style {
+    let ini = kdeglobals();
     // font: "Family,10,..." -> family and point size
     let (family, point_size) = ini
         .get("General")

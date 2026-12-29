@@ -34,6 +34,7 @@ pub enum Action {
     RotateLeft,
     FlipHorizontal,
     FlipVertical,
+    DualPage,
     NavigationPanel,
     Help,
     UserCommand(usize),

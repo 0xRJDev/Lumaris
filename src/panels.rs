@@ -194,6 +194,7 @@ impl App {
             Item::separator(),
             Item::sub("Zoom", zoom),
             Item::sub("Rotate", rotate),
+            Item::check("Dual page view", "", Action::DualPage, self.dual_page),
             Item::check("Full screen", &km.shortcut(keys::Command::FullScreen), Action::Fullscreen, window.fullscreen().is_some()),
             Item::separator(),
             Item::check("Image info", &km.shortcut(keys::Command::ImageInfo), Action::ImageInfo, self.info.is_some()),

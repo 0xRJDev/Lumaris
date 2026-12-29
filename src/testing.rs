@@ -12,6 +12,11 @@ impl App {
                 self.view.zoom_at(wheel_step().powf(s), (x, y));
                 self.redraw();
             }
+            // the wheel over a tall image scrolling in the slideshow
+            ["tallwheel", steps] => {
+                let Ok(s) = steps.parse::<f64>() else { return };
+                self.tall_scroll_by_hand(s);
+            }
             ["key", name] => {
                 let key = match *name {
                     "Right" => Key::Named(NamedKey::ArrowRight),
@@ -21,6 +26,8 @@ impl App {
                     "Space" => Key::Named(NamedKey::Space),
                     "Delete" => Key::Named(NamedKey::Delete),
                     "F1" => Key::Named(NamedKey::F1),
+                    "Up" => Key::Named(NamedKey::ArrowUp),
+                    "Down" => Key::Named(NamedKey::ArrowDown),
                     c => Key::Character(c.into()),
                 };
                 let code = match *name {
@@ -95,7 +102,7 @@ impl App {
                 let s = self.window.as_ref().map(|w| w.inner_size()).unwrap_or_default();
                 let r = self.view.image_rect();
                 println!(
-                    "INFO orient={} files={} menu={} index={} tex={:?} anim={:?} slideshow={:?} zoom={:.4} window={}x{} image_rect={:.1},{:.1},{:.1},{:.1} frame={:?} toast={:?}",
+                    "INFO orient={} files={} menu={} index={} tex={:?} anim={:?} slideshow={:?} zoom={:.4} window={}x{} image_rect={:.1},{:.1},{:.1},{:.1} frame={:?} toast={:?} hdr={} headroom={:.2} tall={} next_slide_in={:?}",
                     self.orient,
                     self.files.files.len(),
                     self.menu.is_some(),
@@ -111,7 +118,11 @@ impl App {
                     r[2],
                     r[3],
                     self.kwin.as_ref().and_then(|k| k.frame()),
-                    self.toast.deadline().map(|t| t.saturating_duration_since(Instant::now()).as_millis())
+                    self.toast.deadline().map(|t| t.saturating_duration_since(Instant::now()).as_millis()),
+                    self.renderer.as_ref().map_or("none", |r| r.hdr_state()),
+                    crate::hdr::headroom(),
+                    self.tall.as_ref().map_or("none", |t| t.state()),
+                    self.next_slide.map(|t| t.saturating_duration_since(Instant::now()).as_millis())
                 );
             }
             ["quit"] => event_loop.exit(),

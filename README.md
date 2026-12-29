@@ -47,7 +47,7 @@ choose it in **System Settings → Default Applications**.
 
 ### <a name="features"></a><img src="docs/assets/card-features.png" alt="Features: everything a viewer needs, nothing it doesn't" width="100%">
 
-- **Smooth, sharp zoom:** zooms around the mouse pointer, with bicubic enlargement, smooth
+- **Smooth, sharp zoom:** zooms around the mouse pointer, with sharp enlargement (Anime4K, or AMD FSR 1 for very large and HDR images), smooth
   reduction, square pixels for pixel art and SVGs that stay sharp at any size.
 - **A window that fits:** opens centred and sized to the image, glides to the size of the next
   one, and grows and shrinks with your zoom (Shift+wheel zooms just the image). For comics,
@@ -65,16 +65,21 @@ choose it in **System Settings → Default Applications**.
   commands on keys.
 - **Details on demand:** image info with camera details and a histogram, a navigation panel with a
   zoom map, rotate and flip.
+- **HDR:** phone HDR photos, HDR AVIF and HDR screenshots light up on an HDR screen, as bright
+  as KDE's display settings allow.
 - **Private by design:** no history, no thumbnails, no recent files. The only thing it writes is
   your settings.
 
 <details>
 <summary><b>Formats</b></summary>
 
-JPEG, PNG, GIF, WebP, AVIF, HEIF/HEIC, JPEG XL, SVG, camera RAW, EXR and Radiance HDR (tone
-mapped), PSD/PSB, GIMP XCF, Krita, OpenRaster, JPEG 2000, PDF (first page), TIFF, BMP, QOI, ICO,
-TGA, PNM, DDS and farbfeld. Animated GIF, WebP and PNG play, and embedded colour profiles are
-applied.
+JPEG, PNG, GIF, WebP, AVIF, HEIF/HEIC, JPEG XL, JPEG XR, SVG, camera RAW, EXR and Radiance HDR,
+PSD/PSB, GIMP XCF, Krita, OpenRaster, JPEG 2000, PDF (first page), TIFF, BMP, QOI, ICO, TGA, PNM,
+DDS and farbfeld. Animated GIF, WebP and PNG play, and embedded colour profiles are applied.
+
+On an HDR screen, HDR images are shown in HDR: Ultra HDR JPEGs from phones, HEIC photos with a
+gain map (OPPO), HDR10/HLG AVIF and HEIC, JPEG XR HDR screenshots, EXR and Radiance HDR. On SDR
+screens they are tone mapped.
 
 </details>
 
@@ -90,6 +95,7 @@ Every key can be changed on the **Keys** page (F1): click a key to change it, ×
 | Enter | Fit to window |
 | S | Fit to screen on / off: every image as large as the screen allows (until Lumaris closes) |
 | Space | Start / stop the slideshow (Settings → Slideshow sets the speed) |
+| Up / Down | In a slideshow, while a tall image scrolls: slower / faster |
 | 1 to 9, 0 | Slideshow, 1 to 9 seconds per image; 0 (or Esc) stops it |
 | R, H, V | Rotate, flip horizontally, flip vertically |
 | Ctrl+C / Ctrl+Shift+C | Copy the image / its file path |
@@ -174,3 +180,8 @@ surfaces), `wait <ms>`, `quit`. It is used to test Lumaris in a hidden, nested K
 <sub>Lumaris is free software under the [GNU GPL, version 2 or later](LICENSE).</sub>
 
 </div>
+
+## Credits
+
+- [AMD FidelityFX Super Resolution 1](https://github.com/GPUOpen-Effects/FidelityFX-FSR) (MIT): FSR 1 enlarging, ported to WGSL in `src/shader.wgsl`.
+- [Anime4K](https://github.com/bloc97/Anime4K) by bloc97 (MIT): the Restore and Upscale UL networks, converted to WGSL by `tools/anime4k_wgsl.py`.

@@ -7,7 +7,7 @@ use winit::keyboard::{Key, ModifiersState, NamedKey};
 
 use crate::keys::{COMMANDS, KeyMap};
 use crate::menu::{self, Action, Item, Menu};
-use crate::settings::{DEFS, Def, Kind, SECTIONS, Settings, Value};
+use crate::settings::{self, DEFS, Def, Kind, SECTIONS, Settings, Value};
 use crate::ui::{color, draw_text, rounded_rect, style, text_width};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -19,6 +19,7 @@ enum Hit {
     Minus(usize),
     Plus(usize),
     Choice(usize),
+    Colour(usize),
     /// a key of a command (index in COMMANDS, key number)
     KeyChip(usize, usize),
     KeyRemove(usize, usize),
@@ -74,6 +75,8 @@ pub struct SettingsPanel {
     /// waiting for a key: command (index in COMMANDS), key number (None: a new key)
     capture: Option<(usize, Option<usize>)>,
     dialog: Option<Dialog>,
+    /// typing a colour: setting index and the digits so far
+    typing: Option<(usize, String)>,
 }
 
 impl SettingsPanel {
@@ -90,6 +93,7 @@ impl SettingsPanel {
             user_keys,
             capture: None,
             dialog: None,
+            typing: None,
             section: 0,
             scale: scale as f32,
             window: (0.0, 0.0),
@@ -109,6 +113,7 @@ impl SettingsPanel {
     /// Shows the Keys page
     pub fn open_keys(&mut self) {
         self.section = KEYS;
+        self.typing = None;
         self.scroll = 0.0;
         self.pixmap = None;
     }
@@ -117,9 +122,9 @@ impl SettingsPanel {
         self.section == KEYS
     }
 
-    /// Waiting for a key, or a question is open: keys go to `key`
+    /// Waiting for a key, typing a colour, or a question is open: keys go to `key`
     pub fn wants_keys(&self) -> bool {
-        self.capture.is_some() || self.dialog.is_some()
+        self.capture.is_some() || self.dialog.is_some() || self.typing.is_some()
     }
 
     /// A key pressed while waiting for one (or while a question is open)
@@ -131,6 +136,9 @@ impl SettingsPanel {
                 Key::Named(NamedKey::Enter) => self.close_dialog(),
                 _ => Outcome::Nothing,
             };
+        }
+        if self.typing.is_some() {
+            return self.type_colour(key, mods);
         }
         let Some((c, slot)) = self.capture else { return Outcome::Nothing };
         if *key == Key::Named(NamedKey::Escape) {
@@ -165,6 +173,33 @@ impl SettingsPanel {
             }
             None => self.assign(c, slot, spec, None),
         }
+    }
+
+    /// A key while typing a colour: the sixth digit or Enter applies it, Esc keeps the old one
+    fn type_colour(&mut self, key: &Key, mods: ModifiersState) -> Outcome {
+        let Some((i, mut text)) = self.typing.take() else { return Outcome::Nothing };
+        self.pixmap = None;
+        match key {
+            Key::Named(NamedKey::Escape | NamedKey::Enter) => return Outcome::Redraw,
+            Key::Named(NamedKey::Backspace) => {
+                text.pop();
+            }
+            Key::Character(c) if !mods.control_key() && !mods.alt_key() => {
+                text.extend(c.chars().filter(char::is_ascii_hexdigit));
+                text.truncate(6);
+            }
+            _ => {}
+        }
+        let Some(rgb) = settings::parse_colour(&text) else {
+            self.typing = Some((i, text));
+            return Outcome::Redraw;
+        };
+        // a typed colour is also the one to use
+        if let Some(choice) = DEFS.iter().position(|d| d.key == "BackgroundColour") {
+            self.values.set(choice, Value::Choice(settings::CUSTOM));
+        }
+        self.values.set(i, Value::Colour(rgb));
+        Outcome::Changed(self.values.clone())
     }
 
     fn notice(&mut self, text: String) -> Outcome {
@@ -348,8 +383,8 @@ impl SettingsPanel {
         if x < rx || y < ry || x >= rx + rw || y >= ry + rh {
             return Outcome::Close;
         }
-        if self.capture.take().is_some() {
-            // a click while waiting for a key: stop waiting
+        if self.capture.take().is_some() || self.typing.take().is_some() {
+            // a click while waiting for a key or typing a colour: stop that
             self.pixmap = None;
             return Outcome::Redraw;
         }
@@ -400,6 +435,11 @@ impl SettingsPanel {
                 } else {
                     Outcome::Nothing
                 }
+            }
+            Some(Hit::Colour(i)) => {
+                self.typing = Some((i, String::new()));
+                self.pixmap = None;
+                Outcome::Redraw
             }
             Some(Hit::Choice(i)) => {
                 if let (Kind::Choice(options), Value::Choice(cur)) = (&DEFS[i].kind, self.values.get(i)) {
@@ -727,6 +767,27 @@ impl SettingsPanel {
                     pb.line_to(ax + s, ay - s * 0.5);
                     stroke(&mut cpm, &mut paint, pb.finish(), st.text, 0.8, self.u(1.4));
                     push_hit(&mut hits, Hit::Choice(i), rx + bx, by, bw, bh);
+                }
+                (Kind::Colour, Value::Colour(c)) => {
+                    // the colour and its code; a click starts typing a new one
+                    let (bw, bh) = (self.u(200.0), self.u(30.0));
+                    let (bx, by) = (right - bw, (mid - bh / 2.0).round());
+                    let r = rounded_rect(bx, by, bw, bh, self.u(4.0));
+                    let typed = self.typing.as_ref().filter(|t| t.0 == i).map(|t| &t.1);
+                    if typed.is_some() {
+                        fill(&mut cpm, &mut paint, r.clone(), st.selection, 0.35);
+                        stroke(&mut cpm, &mut paint, r, st.selection, 0.9, 1.0);
+                    } else {
+                        fill(&mut cpm, &mut paint, r.clone(), st.text, 0.08);
+                        stroke(&mut cpm, &mut paint, r, st.text, 0.3, 1.0);
+                    }
+                    let s = self.u(18.0);
+                    let swatch = rounded_rect(bx + self.u(8.0), by + (bh - s) / 2.0, s, s, self.u(3.0));
+                    fill(&mut cpm, &mut paint, swatch.clone(), c, 1.0);
+                    stroke(&mut cpm, &mut paint, swatch, st.text, 0.4, 1.0);
+                    let text = typed.map(|t| format!("#{t}_")).unwrap_or_else(|| settings::colour_text(c));
+                    draw_text(&mut cpm, font, &text, px, bx + self.u(36.0), baseline_in(by, bh, px), st.text, 1.0);
+                    push_hit(&mut hits, Hit::Colour(i), rx + bx, by, bw, bh);
                 }
                 _ => {}
             }

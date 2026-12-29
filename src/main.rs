@@ -1,5 +1,6 @@
 // Lumaris - lean and fast image viewer for Linux
 // SPDX-License-Identifier: GPL-2.0-or-later
+mod anime4k;
 mod apps;
 mod archive;
 mod blur;
@@ -10,6 +11,8 @@ mod desktop;
 mod dnd;
 mod files;
 mod gpu;
+mod hdr;
+mod hdr_surface;
 mod info;
 mod input;
 mod instance;
@@ -22,6 +25,7 @@ mod panels;
 mod popup;
 mod portal;
 mod raw;
+mod scroll;
 mod settings;
 mod settings_ui;
 mod testing;
@@ -73,6 +77,8 @@ pub enum UserEvent {
     FolderChanged(PathBuf),
     /// a short message to show in the window
     Message(String),
+    /// the screen's HDR headroom is known
+    HdrChanged,
 }
 
 /// The animation being played: image, current frame, when the next frame is due
@@ -104,6 +110,8 @@ struct App {
     /// Slideshow interval, and when the next image is due
     slideshow: Option<Duration>,
     next_slide: Option<Instant>,
+    /// a tall image scrolling down in the slideshow
+    tall: Option<scroll::TallScroll>,
     /// Next after the last image goes to the first one (and back)
     loop_folder: bool,
     animation: Option<Animation>,
@@ -134,6 +142,8 @@ struct App {
     info_zoom: f64,
     /// view orientation: bits 0-1 rotation (90° steps clockwise), bit 2 flipped horizontally
     orient: u32,
+    /// show two pages side by side (0 & 1, 2 & 3, ...)
+    dual_page: bool,
     last_click: Option<(Instant, (f64, f64))>,
     user_commands: Vec<commands::UserCommand>,
     navigation_panel: bool,
@@ -153,6 +163,21 @@ impl App {
         Self::title_with(path, suffix, settings::current().bool("TitleShowsFolder"))
     }
 
+    fn title_for_dual(left: &Path, right: &Path, suffix: &str) -> String {
+        let file_name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let mut name = format!("{} | {}", file_name(left), file_name(right));
+        let archive = archive::archive_of(left);
+        if let Some(a) = &archive {
+            name = format!("{} › {name}", file_name(a));
+        }
+        if settings::current().bool("TitleShowsFolder")
+            && let Some(dir) = archive.as_deref().unwrap_or(left).parent().map(file_name).filter(|d| !d.is_empty())
+        {
+            name = format!("{dir}/{name}");
+        }
+        format!("{name}{suffix} - Lumaris")
+    }
+
     /// "image.png - Lumaris", with the folder: "folder/image.png - Lumaris"
     fn title_with(path: &Path, suffix: &str, folder: bool) -> String {
         let file_name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -166,6 +191,13 @@ impl App {
             name = format!("{dir}/{name}");
         }
         format!("{name}{suffix} - Lumaris")
+    }
+
+    fn show_dual(&mut self, event_loop: &ActiveEventLoop, left: PathBuf, right: PathBuf, img: Arc<Decoded>) {
+        self.show(event_loop, left.clone(), img);
+        if let Some(w) = &self.window {
+            w.set_title(&Self::title_for_dual(&left, &right, ""));
+        }
     }
 
     fn show(&mut self, event_loop: &ActiveEventLoop, path: PathBuf, img: Arc<Decoded>) {
@@ -195,6 +227,7 @@ impl App {
             self.fit(event_loop);
         }
         self.next_slide = self.slideshow.map(|d| Instant::now() + d);
+        self.setup_tall_scroll();
         let play = settings::current().bool("PlayAnimations");
         self.animation =
             (play && img.frames.len() > 1).then(|| Animation { due: Instant::now() + img.frames[0].delay, image: img.clone(), frame: 0 });
@@ -294,7 +327,20 @@ impl App {
     }
 
     /// Applies the settings that work without a restart. `old`: the previous settings.
+    /// HDR window on or off (setting, screen); shows the image again with its HDR data
+    fn update_hdr(&mut self) {
+        if let Some(r) = self.renderer.as_mut()
+            && r.set_hdr(hdr::output_wanted())
+            && let Some(img) = &self.current
+        {
+            r.set_image(img);
+            r.end_transition();
+            self.transition = None;
+        }
+    }
+
     fn apply_settings(&mut self, old: Option<&settings::Settings>) {
+        self.update_hdr();
         let s = settings::current().clone();
         self.view.configure(s.choice("FitMode") == 1, s.bool("SmoothZoom"));
         self.loop_folder = s.bool("LoopFolder");
@@ -302,10 +348,10 @@ impl App {
         self.navigation_panel = s.bool("NavigationPanel");
         if let (Some(r), Some(w)) = (self.renderer.as_mut(), self.window.clone()) {
             r.set_pixel_art(s.bool("PixelArt"), s.number("PixelArtMaxSize") as u32);
+            r.set_upscaler(s.choice("Upscaler"));
             let mode = s.choice("BackgroundMode");
-            let colour = settings::colour(s.choice("BackgroundColour"));
             let opacity = if mode <= 1 { s.number("BackgroundOpacity") / 100.0 } else { 1.0 };
-            r.set_background(colour, opacity);
+            r.set_background(s.background_colour(), opacity);
             r.set_checkerboard(mode == 3);
             let blur = mode == 0 && r.transparent();
             if blur && self.blur.is_none() {
@@ -376,7 +422,11 @@ impl ApplicationHandler<UserEvent> for App {
         {
             self.next_slide = None;
             let before = self.files.index;
-            let at_end = before + 1 == self.files.files.len() && settings::current().bool("SlideshowStopAtEnd");
+            let at_end = if self.dual_page {
+                before + 2 >= self.files.files.len()
+            } else {
+                before + 1 == self.files.files.len()
+            } && settings::current().bool("SlideshowStopAtEnd");
             if !at_end {
                 self.step(event_loop, 1);
             }
@@ -389,7 +439,14 @@ impl ApplicationHandler<UserEvent> for App {
         if self.nav.expire() | self.toast.expire() {
             self.sync_overlays();
         }
-        let next = [self.next_slide, self.animation.as_ref().map(|a| a.due), self.nav.deadline(), self.toast.deadline()]
+        // a tall image starts or resumes scrolling: drawing a frame moves it on
+        if let Some(d) = self.tall.as_ref().and_then(|t| t.deadline())
+            && Instant::now() >= d
+        {
+            self.redraw();
+        }
+        let tall = self.tall.as_ref().and_then(|t| t.deadline());
+        let next = [self.next_slide, self.animation.as_ref().map(|a| a.due), self.nav.deadline(), self.toast.deadline(), tall]
             .into_iter()
             .flatten()
             .min();
@@ -507,6 +564,10 @@ impl ApplicationHandler<UserEvent> for App {
                 self.message(text);
                 return;
             }
+            UserEvent::HdrChanged => {
+                self.update_hdr();
+                return;
+            }
             UserEvent::FolderChanged(dir) => {
                 self.folder_changed(event_loop, &dir);
                 return;
@@ -529,13 +590,18 @@ impl ApplicationHandler<UserEvent> for App {
             }
         };
         let current = self.files.current() == path;
+        let current_right = self.dual_page && self.files.files.get(self.files.index + 1).is_some_and(|p| *p == path);
         match result {
             Ok(img) => {
                 if !self.cache.iter().any(|(p, _)| *p == path) {
                     self.cache.push((path.clone(), img.clone()));
                     self.trim_cache();
                 }
-                if current && self.shown.as_ref() != Some(&path) {
+                if self.dual_page {
+                    if (current || current_right) && self.shown.is_none() {
+                        self.show_current(event_loop);
+                    }
+                } else if current && self.shown.as_ref() != Some(&path) {
                     self.show(event_loop, path, img);
                 }
             }
@@ -575,6 +641,7 @@ impl ApplicationHandler<UserEvent> for App {
                     r.resize(s.width, s.height);
                 }
                 self.view.resize(s.width, s.height);
+                self.tall_scroll_resized(s.width, s.height);
                 // panels placed relative to the window size
                 if self.toast.deadline().is_some() || self.navigation_panel {
                     self.sync_overlays();
@@ -583,6 +650,7 @@ impl ApplicationHandler<UserEvent> for App {
             }
             WindowEvent::RedrawRequested => {
                 self.step_window_resize();
+                self.step_tall_scroll();
                 let animating = self.view.step(Instant::now());
                 self.follow_zoom(event_loop);
                 // the window resized itself (following the zoom): place the panels again
@@ -673,6 +741,7 @@ impl ApplicationHandler<UserEvent> for App {
                     self.sync_overlays();
                 }
                 if let Some((lx, ly)) = self.drag {
+                    self.tall_scroll_by_hand(0.0);
                     self.view.pan(x - lx, y - ly);
                     self.drag = Some((x, y));
                     self.redraw();
@@ -756,7 +825,9 @@ impl ApplicationHandler<UserEvent> for App {
                 let steps = if y == 0.0 && shift { x } else { y };
                 // the wheel zooms or navigates (setting); Ctrl+wheel does the other
                 let navigate = (settings::current().choice("WheelAction") == 1) != self.mods.control_key();
-                if steps != 0.0 && navigate && !shift {
+                if steps != 0.0 && !self.mods.control_key() && !shift && self.tall_scroll_by_hand(steps) {
+                    // a tall image scrolling in the slideshow: the wheel scrolls it
+                } else if steps != 0.0 && navigate && !shift {
                     self.step(event_loop, if steps < 0.0 { 1 } else { -1 });
                 } else if steps != 0.0 {
                     // Shift+wheel: zoom only the image, the window keeps its size
@@ -827,6 +898,10 @@ fn main() {
     } else {
         None
     };
+    let hdr_proxy = event_loop.create_proxy();
+    hdr::read_headroom_in_background(move || {
+        let _ = hdr_proxy.send_event(UserEvent::HdrChanged);
+    });
     let quit = event_loop.create_proxy();
     let _ = ctrlc::set_handler(move || {
         let _ = quit.send_event(UserEvent::Quit);
@@ -891,6 +966,7 @@ fn main() {
         mods: ModifiersState::empty(),
         slideshow: None,
         next_slide: None,
+        tall: None,
         loop_folder: settings::current().bool("LoopFolder"),
         animation: None,
         proxy: event_loop.create_proxy(),
@@ -911,6 +987,7 @@ fn main() {
         info: None,
         info_zoom: 0.0,
         orient: 0,
+        dual_page: false,
         last_click: None,
         user_commands: commands::load(),
         navigation_panel: settings::current().bool("NavigationPanel"),
