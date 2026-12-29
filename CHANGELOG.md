@@ -1,9 +1,11 @@
 # Changelog
 
-## Unreleased
+## 1.2.0 (2026-12-29)
 
 ### New
 
+- **Dual page view:** right-click → Dual page view shows pages side by side in pairs (`0 & 1`,
+  `2 & 3`, `4 & 5`, …), stepping two pages at a time
 - **Tall images in the slideshow scroll down:** a tall image (at least twice as tall as wide,
   like a webtoon strip; ordinary comic pages are shown whole) is shown at 80% from its top and
   scrolled down slowly; at the bottom the slideshow waits as usual, then moves on. Up / Down
